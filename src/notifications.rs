@@ -5,12 +5,15 @@ use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE, HWND, LPARAM, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+    DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapSource, IWICImagingFactory,
@@ -28,14 +31,25 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoInit
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
+    CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW, ResetEvent, SetEvent, WaitForMultipleObjects,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, HWINEVENTHOOK, IUIAutomation, SetWinEventHook, TreeScope_Descendants,
+    UIA_ControlTypePropertyId, UIA_TextControlTypeId, UnhookWinEvent,
 };
 use windows::Win32::UI::Shell::{
     AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItemImageFactory,
     SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL, WM_APP};
-use windows::core::{Interface, PCSTR, PCWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EVENT_OBJECT_SHOW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SW_SHOWNORMAL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WS_CAPTION, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
+};
+use windows::core::{Interface, PCSTR, PCWSTR, PWSTR};
 
 use crate::config::app_data_dir;
 use crate::media::{DecodedArtwork, compute_scaled_dimensions, friendly_source_name};
@@ -73,8 +87,24 @@ pub enum NotificationWorkerEvent {
     NewBatch(Vec<AppNotificationPayload>),
 }
 
+#[derive(Debug, Clone)]
+struct BannerCandidate {
+    hwnd_raw: isize,
+    exe_path: String,
+    is_core_window: bool,
+}
+
+struct BannerHookSink {
+    wake_event_raw: isize,
+    tx: Sender<BannerCandidate>,
+}
+
+static BANNER_HOOK_SINK: OnceLock<Mutex<Option<BannerHookSink>>> = OnceLock::new();
+
 pub struct NotificationWorker {
     stop_event: HANDLE,
+    wake_event: HANDLE,
+    hook: Option<HWINEVENTHOOK>,
     event_rx: Receiver<NotificationWorkerEvent>,
     handle: Option<JoinHandle<()>>,
 }
@@ -82,19 +112,52 @@ pub struct NotificationWorker {
 impl NotificationWorker {
     pub fn start(hwnd: HWND) -> Option<Self> {
         let stop_event = unsafe { CreateEventW(None, true, false, None) }.ok()?;
+        let wake_event = match unsafe { CreateEventW(None, false, false, None) } {
+            Ok(ev) => ev,
+            Err(_) => {
+                unsafe {
+                    let _ = CloseHandle(stop_event);
+                }
+                return None;
+            }
+        };
         let stop_raw = stop_event.0 as isize;
+        let wake_raw = wake_event.0 as isize;
         let hwnd_raw = hwnd.0 as isize;
         let (event_tx, event_rx) = mpsc::channel::<NotificationWorkerEvent>();
+        let (banner_tx, banner_rx) = mpsc::channel::<BannerCandidate>();
+
+        let sink_lock = BANNER_HOOK_SINK.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = sink_lock.lock() {
+            *guard = Some(BannerHookSink {
+                wake_event_raw: wake_raw,
+                tx: banner_tx,
+            });
+        }
+        let hook_raw = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(banner_show_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        let hook = (!hook_raw.is_invalid()).then_some(hook_raw);
 
         let handle = thread::Builder::new()
             .name(String::from("wpn-notification-worker"))
             .spawn(move || {
-                notification_worker_loop(hwnd_raw, stop_raw, event_tx);
+                notification_worker_loop(hwnd_raw, stop_raw, wake_raw, event_tx, banner_rx);
             })
             .ok();
 
         Some(Self {
             stop_event,
+            wake_event,
+            hook,
             event_rx,
             handle,
         })
@@ -111,6 +174,16 @@ impl NotificationWorker {
 
 impl Drop for NotificationWorker {
     fn drop(&mut self) {
+        if let Some(hook) = self.hook.take() {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+        if let Some(lock) = BANNER_HOOK_SINK.get()
+            && let Ok(mut guard) = lock.lock()
+        {
+            *guard = None;
+        }
         if !self.stop_event.is_invalid() {
             unsafe {
                 let _ = SetEvent(self.stop_event);
@@ -118,6 +191,11 @@ impl Drop for NotificationWorker {
         }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
+        }
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.wake_event);
+            }
         }
         if !self.stop_event.is_invalid() {
             unsafe {
@@ -457,14 +535,169 @@ struct CachedAppSkin {
     icon: Option<DecodedArtwork>,
 }
 
+fn is_chat_popup_exe(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "zalo.exe"
+            | "telegram.exe"
+            | "unigram.exe"
+            | "messenger.exe"
+            | "whatsapp.exe"
+            | "viber.exe"
+            | "discord.exe"
+            | "slack.exe"
+            | "teams.exe"
+            | "ms-teams.exe"
+    )
+}
+
+fn is_browser_or_mail_popup_exe(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "chrome.exe" | "msedge.exe" | "firefox.exe" | "outlook.exe" | "olk.exe"
+    )
+}
+
+fn read_hwnd_exe_path(hwnd: HWND) -> String {
+    let mut pid = 0_u32;
+    let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 || pid == std::process::id() {
+        return String::new();
+    }
+    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return String::new();
+    };
+    let _guard = HandleGuard(proc_h);
+    let mut buf = [0_u16; 520];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    if ok.is_ok() && len > 0 {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        String::new()
+    }
+}
+
+fn exe_basename_lower(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+unsafe extern "system" fn banner_show_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if hwnd.is_invalid() || id_object != 0 || id_child != 0 {
+        return;
+    }
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+        return;
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+        return;
+    }
+    let w = rc.right - rc.left;
+    let h = rc.bottom - rc.top;
+    if !(180..=720).contains(&w) || !(48..=360).contains(&h) {
+        return;
+    }
+
+    let mut cls_buf = [0_u16; 96];
+    let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) }.max(0) as usize;
+    let class_name = String::from_utf16_lossy(&cls_buf[..cls_len]);
+    let is_core = class_name == "Windows.UI.Core.CoreWindow";
+
+    let exe_path = read_hwnd_exe_path(hwnd);
+    let exe_lower = exe_basename_lower(&exe_path);
+    if exe_lower.is_empty() {
+        return;
+    }
+
+    let candidate = if is_core {
+        if exe_lower != "shellexperiencehost.exe" {
+            return;
+        }
+        Some(BannerCandidate {
+            hwnd_raw: hwnd.0 as isize,
+            exe_path,
+            is_core_window: true,
+        })
+    } else {
+        if !is_chat_popup_exe(&exe_lower) && !is_browser_or_mail_popup_exe(&exe_lower) {
+            return;
+        }
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (style & WS_THICKFRAME.0) != 0 {
+            return;
+        }
+        let floating = (ex_style & (WS_EX_TOPMOST.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0))
+            != 0
+            || ((style & WS_POPUP.0) != 0 && (style & WS_CAPTION.0) == 0);
+        if !floating {
+            return;
+        }
+        let mon_h = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !unsafe { GetMonitorInfoW(mon_h, &mut mi) }.as_bool() {
+            return;
+        }
+        let m = mi.rcMonitor;
+        let in_toast_corner = (rc.bottom >= m.bottom - 500 && rc.right >= m.right - 800)
+            || (rc.top <= m.top + 380 && rc.right >= m.right - 800);
+        if !in_toast_corner {
+            return;
+        }
+        Some(BannerCandidate {
+            hwnd_raw: hwnd.0 as isize,
+            exe_path,
+            is_core_window: false,
+        })
+    };
+
+    if let Some(cand) = candidate
+        && let Some(lock) = BANNER_HOOK_SINK.get()
+        && let Ok(guard) = lock.lock()
+        && let Some(sink) = guard.as_ref()
+        && sink.tx.send(cand).is_ok()
+    {
+        unsafe {
+            let _ = SetEvent(HANDLE(sink.wake_event_raw as *mut c_void));
+        }
+    }
+}
+
 fn notification_worker_loop(
     hwnd_raw: isize,
     stop_raw: isize,
+    wake_raw: isize,
     event_tx: Sender<NotificationWorkerEvent>,
+    banner_rx: Receiver<BannerCandidate>,
 ) {
     let _com = ComStaGuard::init();
     let wic: Option<IWICImagingFactory> =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+    let uia: Option<IUIAutomation> =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok();
     let Some(sqlite) = WinSqlite3Api::load() else {
         return;
     };
@@ -473,12 +706,15 @@ fn notification_worker_loop(
     };
     let db_path = wpn_dir.join("wpndatabase.db");
     let stop_event = HANDLE(stop_raw as *mut c_void);
+    let wake_event = HANDLE(wake_raw as *mut c_void);
 
     let mut last_id = 0_i64;
+    let mut known_apps_cache = Vec::new();
     if db_path.is_file() {
         let (max_id, apps) = read_initial_wpn_state(&sqlite, &db_path);
         last_id = max_id;
         if !apps.is_empty() {
+            known_apps_cache = apps.clone();
             let _ = event_tx.send(NotificationWorkerEvent::KnownApps(apps));
             notify_ui(hwnd_raw);
         }
@@ -488,68 +724,358 @@ fn notification_worker_loop(
         return;
     };
     let mut skin_cache: Vec<CachedAppSkin> = Vec::with_capacity(MAX_APP_ICON_CACHE);
+    let mut recent_dedup: Vec<(String, Instant)> = Vec::with_capacity(24);
+    let mut fallback_seq: i64 = -1;
 
     loop {
         if !watcher.arm() {
             break;
         }
-        let handles = [stop_event, watcher.io_event];
+        let handles = [stop_event, watcher.io_event, wake_event];
         let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
-        if wait.0 == 0 || wait.0 != 1 {
+        if wait.0 == 0 || (wait.0 != 1 && wait.0 != 2) {
             break;
         }
-        if !watcher.collect_wpn_changed() || !db_path.is_file() {
-            continue;
+        let woke_by_dir = wait.0 == 1;
+        if woke_by_dir {
+            if !watcher.collect_wpn_changed() {
+                continue;
+            }
+            let _ = watcher.arm();
         }
-        // Đặt lại ReadDirectoryChangesW ngay trước khi đọc để không lọt sự kiện commit kế tiếp.
-        let _ = watcher.arm();
 
-        // Chờ ngắn (40 ms) rồi đọc; nếu vẫn trống do Windows chưa commit xong WAL thì thử lại sau 120 ms.
-        thread::sleep(std::time::Duration::from_millis(40));
-        let (mut next_id, mut rows, mut apps) = read_new_wpn_toasts(&sqlite, &db_path, last_id);
-        if rows.is_empty() {
-            thread::sleep(std::time::Duration::from_millis(120));
-            let retry = read_new_wpn_toasts(&sqlite, &db_path, last_id);
-            next_id = retry.0;
-            rows = retry.1;
-            if apps.is_empty() {
-                apps = retry.2;
+        let mut candidates = Vec::new();
+        while let Ok(c) = banner_rx.try_recv() {
+            candidates.push(c);
+        }
+
+        // Chờ ngắn (50 ms) để Windows hoàn tất WAL frame hoặc hoạt ảnh popup rồi đọc wpndatabase.db trước.
+        thread::sleep(Duration::from_millis(50));
+        while let Ok(c) = banner_rx.try_recv() {
+            candidates.push(c);
+        }
+
+        let mut batch = Vec::new();
+        if db_path.is_file() {
+            let (mut next_id, mut rows, mut apps) = read_new_wpn_toasts(&sqlite, &db_path, last_id);
+            if rows.is_empty() && woke_by_dir && candidates.is_empty() {
+                thread::sleep(Duration::from_millis(110));
+                let retry = read_new_wpn_toasts(&sqlite, &db_path, last_id);
+                next_id = retry.0;
+                rows = retry.1;
+                if apps.is_empty() {
+                    apps = retry.2;
+                }
+            }
+            if next_id > last_id {
+                last_id = next_id;
+            }
+            if !apps.is_empty() {
+                known_apps_cache = apps.clone();
+                let _ = event_tx.send(NotificationWorkerEvent::KnownApps(apps));
+            }
+            for row in rows {
+                let Some((title, body)) = parse_toast_xml(&row.payload_xml) else {
+                    continue;
+                };
+                remember_dedup(&mut recent_dedup, &title, &body);
+                let app_name = resolve_app_display_name(&row.aumid, &row.asset_name);
+                remember_dedup(&mut recent_dedup, &app_name, &title);
+                let (accent_rgb, icon) = resolve_or_cache_skin(
+                    &mut skin_cache,
+                    &row.aumid,
+                    &row.asset_icon,
+                    wic.as_ref(),
+                );
+                batch.push(AppNotificationPayload {
+                    db_id: row.db_id,
+                    aumid: row.aumid,
+                    app_name,
+                    title,
+                    body,
+                    accent_rgb,
+                    arrival_ticks: row.arrival_ticks,
+                    icon,
+                });
             }
         }
-        if next_id > last_id {
-            last_id = next_id;
-        }
-        if !apps.is_empty() {
-            let _ = event_tx.send(NotificationWorkerEvent::KnownApps(apps));
-        }
-        if rows.is_empty() {
-            continue;
+
+        for cand in candidates {
+            if let Some(payload) = process_banner_candidate(
+                &cand,
+                uia.as_ref(),
+                &known_apps_cache,
+                &mut recent_dedup,
+                &mut skin_cache,
+                wic.as_ref(),
+                &mut fallback_seq,
+            ) {
+                batch.push(payload);
+            }
         }
 
-        let mut batch = Vec::with_capacity(rows.len());
-        for row in rows {
-            let Some((title, body)) = parse_toast_xml(&row.payload_xml) else {
-                continue;
-            };
-            let app_name = resolve_app_display_name(&row.aumid, &row.asset_name);
-            let (accent_rgb, icon) =
-                resolve_or_cache_skin(&mut skin_cache, &row.aumid, &row.asset_icon, wic.as_ref());
-            batch.push(AppNotificationPayload {
-                db_id: row.db_id,
-                aumid: row.aumid,
-                app_name,
-                title,
-                body,
-                accent_rgb,
-                arrival_ticks: row.arrival_ticks,
-                icon,
-            });
-        }
         if !batch.is_empty() {
             let _ = event_tx.send(NotificationWorkerEvent::NewBatch(batch));
             notify_ui(hwnd_raw);
         }
     }
+}
+
+fn remember_dedup(cache: &mut Vec<(String, Instant)>, a: &str, b: &str) {
+    let now = Instant::now();
+    cache.retain(|(_, t)| now.saturating_duration_since(*t) < Duration::from_secs(6));
+    let key = format!(
+        "{}|{}",
+        a.trim().to_ascii_lowercase(),
+        b.trim().to_ascii_lowercase()
+    );
+    if !cache.iter().any(|(k, _)| k == &key) {
+        if cache.len() >= 24 {
+            cache.remove(0);
+        }
+        cache.push((key, now));
+    }
+}
+
+fn is_recently_seen(cache: &mut Vec<(String, Instant)>, a: &str, b: &str) -> bool {
+    let now = Instant::now();
+    cache.retain(|(_, t)| now.saturating_duration_since(*t) < Duration::from_secs(6));
+    let key = format!(
+        "{}|{}",
+        a.trim().to_ascii_lowercase(),
+        b.trim().to_ascii_lowercase()
+    );
+    cache.iter().any(|(k, _)| k == &key)
+}
+
+fn read_uia_banner_texts(
+    uia: Option<&IUIAutomation>,
+    hwnd: HWND,
+) -> (String, Vec<String>) {
+    let Some(auto) = uia else {
+        return (String::new(), Vec::new());
+    };
+    let Ok(root) = (unsafe { auto.ElementFromHandle(hwnd) }) else {
+        return (String::new(), Vec::new());
+    };
+    let win_name = unsafe { root.CurrentName() }
+        .map(|b| b.to_string().trim().to_string())
+        .unwrap_or_default();
+    let prop_val = VARIANT::from(UIA_TextControlTypeId.0);
+    let Ok(cond) = (unsafe { auto.CreatePropertyCondition(UIA_ControlTypePropertyId, &prop_val) })
+    else {
+        return (win_name, Vec::new());
+    };
+    let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
+        return (win_name, Vec::new());
+    };
+    let count = unsafe { arr.Length() }.unwrap_or(0).min(24);
+    let mut lines = Vec::new();
+    for i in 0..count {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
+            continue;
+        };
+        let Ok(bstr) = (unsafe { el.CurrentName() }) else {
+            continue;
+        };
+        let text = bstr.to_string();
+        let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !clean.is_empty() && !lines.iter().any(|prev: &String| prev == &clean) {
+            lines.push(clean);
+        }
+    }
+    (win_name, lines)
+}
+
+pub fn parse_uia_toast_lines(
+    app_hint: &str,
+    win_name: &str,
+    text_lines: &[String],
+    allow_chat_generic_fallback: bool,
+) -> Option<(String, String, String)> {
+    let win_lower = win_name.trim().to_ascii_lowercase();
+    if matches!(
+        win_lower.as_str(),
+        "start" | "search" | "quick settings" | "notification center" | "action center"
+    ) {
+        return None;
+    }
+
+    let mut filtered: Vec<String> = Vec::new();
+    for line in text_lines {
+        let t = line.trim();
+        let lower = t.to_ascii_lowercase();
+        if t.is_empty()
+            || matches!(
+                lower.as_str(),
+                "new notification"
+                    | "thông báo mới"
+                    | "thong bao moi"
+                    | "close"
+                    | "dismiss"
+                    | "settings"
+                    | "đóng"
+                    | "bỏ qua"
+                    | "cài đặt"
+                    | "now"
+                    | "vừa xong"
+                    | "clear notification"
+                    | "send"
+                    | "gửi"
+            )
+        {
+            continue;
+        }
+        filtered.push(t.to_string());
+    }
+
+    let hint_trimmed = app_hint.trim();
+    if !hint_trimmed.is_empty() {
+        let mut idx = 0_usize;
+        let mut app_name = hint_trimmed.to_string();
+        if !filtered.is_empty()
+            && (filtered[0].eq_ignore_ascii_case("shellexperiencehost")
+                || filtered[0].eq_ignore_ascii_case(hint_trimmed))
+        {
+            idx = 1;
+        }
+        if filtered.len() > idx {
+            let title = filtered[idx].clone();
+            let body = if filtered.len() > idx + 1 {
+                filtered[idx + 1..].join("\n")
+            } else {
+                String::new()
+            };
+            return Some((app_name, title, body));
+        }
+        if allow_chat_generic_fallback {
+            if app_name.eq_ignore_ascii_case("Thông báo") && !win_name.trim().is_empty() {
+                app_name = win_name.trim().to_string();
+            }
+            return Some((
+                app_name,
+                String::from("Có tin nhắn / thông báo mới"),
+                String::from("Bấm để mở ứng dụng"),
+            ));
+        }
+        return None;
+    }
+
+    // CoreWindow Windows 11 toast: [AppName, Title, Body...] hoặc trích app từ win_name.
+    let from_win = win_name
+        .strip_prefix("Notification from ")
+        .or_else(|| win_name.strip_prefix("Thông báo mới từ "))
+        .or_else(|| win_name.strip_prefix("Thông báo từ "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if filtered.len() >= 2 {
+        if let Some(win_app) = from_win {
+            let title = if filtered[0].eq_ignore_ascii_case(win_app) {
+                filtered.get(1)?.clone()
+            } else {
+                filtered[0].clone()
+            };
+            let start = usize::from(filtered[0].eq_ignore_ascii_case(win_app)) + 1;
+            let body = filtered.get(start..).unwrap_or(&[]).join("\n");
+            return Some((win_app.to_string(), title, body));
+        }
+        let app_name = filtered[0].clone();
+        let title = filtered[1].clone();
+        let body = if filtered.len() >= 3 {
+            filtered[2..].join("\n")
+        } else {
+            String::new()
+        };
+        return Some((app_name, title, body));
+    }
+    None
+}
+
+fn match_known_aumid_by_name<'a>(app_name: &str, known_apps: &'a [KnownNotifyApp]) -> Option<&'a str> {
+    let needle = app_name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    known_apps
+        .iter()
+        .find(|a| {
+            let dn = a.display_name.to_ascii_lowercase();
+            let id = a.aumid.to_ascii_lowercase();
+            dn == needle || dn.contains(&needle) || id.contains(&needle)
+        })
+        .map(|a| a.aumid.as_str())
+}
+
+fn process_banner_candidate(
+    cand: &BannerCandidate,
+    uia: Option<&IUIAutomation>,
+    known_apps: &[KnownNotifyApp],
+    recent_dedup: &mut Vec<(String, Instant)>,
+    skin_cache: &mut Vec<CachedAppSkin>,
+    wic: Option<&IWICImagingFactory>,
+    fallback_seq: &mut i64,
+) -> Option<AppNotificationPayload> {
+    let hwnd = HWND(cand.hwnd_raw as *mut c_void);
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return None;
+    }
+    let hwnd_key = format!("hwnd:{}", cand.hwnd_raw);
+    if is_recently_seen(recent_dedup, &hwnd_key, "") {
+        return None;
+    }
+
+    let (mut win_name, mut lines) = read_uia_banner_texts(uia, hwnd);
+    if !cand.is_core_window && lines.len() <= 1 {
+        thread::sleep(Duration::from_millis(90));
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return None;
+        }
+        let retry = read_uia_banner_texts(uia, hwnd);
+        win_name = retry.0;
+        lines = retry.1;
+    }
+
+    let exe_lower = exe_basename_lower(&cand.exe_path);
+    let app_hint = if cand.is_core_window {
+        String::new()
+    } else {
+        resolve_app_display_name(&cand.exe_path, "")
+    };
+    let allow_chat_fallback = !cand.is_core_window && is_chat_popup_exe(&exe_lower);
+    let (app_name, title, body) =
+        parse_uia_toast_lines(&app_hint, &win_name, &lines, allow_chat_fallback)?;
+
+    if is_recently_seen(recent_dedup, &title, &body)
+        || is_recently_seen(recent_dedup, &app_name, &title)
+    {
+        return None;
+    }
+    remember_dedup(recent_dedup, &hwnd_key, "");
+    remember_dedup(recent_dedup, &title, &body);
+    remember_dedup(recent_dedup, &app_name, &title);
+
+    let aumid = if cand.is_core_window {
+        match_known_aumid_by_name(&app_name, known_apps)
+            .map(str::to_string)
+            .unwrap_or_else(|| app_name.clone())
+    } else {
+        cand.exe_path.clone()
+    };
+    let (accent_rgb, icon) = resolve_or_cache_skin(skin_cache, &aumid, "", wic);
+    let db_id = *fallback_seq;
+    *fallback_seq -= 1;
+
+    Some(AppNotificationPayload {
+        db_id,
+        aumid,
+        app_name,
+        title,
+        body,
+        accent_rgb,
+        arrival_ticks: crate::state::current_windows_filetime_ticks(),
+        icon,
+    })
 }
 
 fn wpn_notifications_dir() -> Option<PathBuf> {
@@ -693,13 +1219,29 @@ fn query_known_apps(sqlite: &WinSqlite3Api, db: *mut c_void) -> Vec<KnownNotifyA
                    LEFT JOIN HandlerAssets ha ON ha.HandlerId = nh.RecordId AND ha.AssetKey = 'DisplayName' \
                    WHERE EXISTS (SELECT 1 FROM Notification n WHERE n.HandlerId = nh.RecordId AND LOWER(n.Type) = 'toast') \
                    OR ( \
-                       nh.HandlerType = 'app:desktop' \
-                       AND EXISTS (SELECT 1 FROM HandlerSettings hs WHERE hs.HandlerId = nh.RecordId AND hs.SettingKey = 's:toast' AND hs.Value = 1) \
+                       EXISTS (SELECT 1 FROM HandlerSettings hs WHERE hs.HandlerId = nh.RecordId AND hs.SettingKey = 's:toast' AND hs.Value = 1) \
+                       AND ( \
+                           nh.HandlerType = 'app:desktop' \
+                           OR ( \
+                               nh.HandlerType = 'app:immersive' \
+                               AND nh.PrimaryId NOT LIKE 'MicrosoftWindows.%' \
+                               AND nh.PrimaryId NOT LIKE 'Windows.%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.LockApp%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.ECApp%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.Win32WebViewHost%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.Windows.%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.UI.%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.AccountsControl%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.BioEnrollment%' \
+                               AND nh.PrimaryId NOT LIKE 'Microsoft.CredDialogHost%' \
+                               AND nh.PrimaryId NOT LIKE 'c:%' \
+                           ) \
+                       ) \
                        AND nh.PrimaryId NOT LIKE 'NotifyIconGeneratedAumid_%' \
                        AND nh.PrimaryId NOT LIKE 'Microsoft.ConnectedDevicePlatform.%' \
                        AND LOWER(nh.PrimaryId) != 'consentcoordinator' \
                    ) \
-                   ORDER BY nh.ModifiedTime DESC LIMIT 24;";
+                   ORDER BY nh.ModifiedTime DESC LIMIT 28;";
     let Ok(sql) = CString::new(sql_str) else {
         return apps;
     };
@@ -738,8 +1280,11 @@ pub fn resolve_app_display_name(aumid: &str, asset_name: &str) -> String {
     if lower.contains("discord") {
         return String::from("Discord");
     }
-    if lower.contains("telegram") {
+    if lower.contains("telegram") || lower.contains("unigram") {
         return String::from("Telegram");
+    }
+    if lower.contains("viber") {
+        return String::from("Viber");
     }
     if lower.contains("messenger") {
         return String::from("Messenger");
@@ -875,8 +1420,11 @@ pub fn app_signature_rgb(aumid: &str) -> [u8; 3] {
     if lower.contains("messenger") || lower.contains("facebook") {
         return [0, 132, 255];
     }
-    if lower.contains("telegram") {
+    if lower.contains("telegram") || lower.contains("unigram") {
         return [42, 171, 238];
+    }
+    if lower.contains("viber") {
+        return [115, 96, 242];
     }
     if lower.contains("whatsapp") {
         return [37, 211, 102];
@@ -968,6 +1516,11 @@ fn extract_app_icon(
     asset_icon: &str,
     wic: Option<&IWICImagingFactory>,
 ) -> Option<DecodedArtwork> {
+    if Path::new(aumid).is_file()
+        && let Some(art) = load_shell_item_icon(aumid)
+    {
+        return Some(art);
+    }
     let apps_folder = format!("shell:AppsFolder\\{aumid}");
     if let Some(art) = load_shell_item_icon(&apps_folder) {
         return Some(art);
@@ -1107,15 +1660,11 @@ pub fn activate_notification_app(aumid: &str) {
     if trimmed.is_empty() {
         return;
     }
-    if let Ok(mgr) =
-        unsafe { CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_INPROC_SERVER) }
-    {
-        let aumid_w = to_wide_null(trimmed);
-        if unsafe { mgr.ActivateApplication(PCWSTR(aumid_w.as_ptr()), PCWSTR::null(), AO_NONE) }.is_ok() {
+    if Path::new(trimmed).is_file() {
+        let exe_lower = exe_basename_lower(trimmed);
+        if crate::watcher::focus_running_app_window_by_exe(&exe_lower) {
             return;
         }
-    }
-    if Path::new(trimmed).is_file() {
         let path_w = to_wide_null(trimmed);
         unsafe {
             let _ = ShellExecuteW(
@@ -1128,6 +1677,14 @@ pub fn activate_notification_app(aumid: &str) {
             );
         }
         return;
+    }
+    if let Ok(mgr) =
+        unsafe { CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_INPROC_SERVER) }
+    {
+        let aumid_w = to_wide_null(trimmed);
+        if unsafe { mgr.ActivateApplication(PCWSTR(aumid_w.as_ptr()), PCWSTR::null(), AO_NONE) }.is_ok() {
+            return;
+        }
     }
     let shell_target = format!("shell:AppsFolder\\{trimmed}");
     let target_w = to_wide_null(&shell_target);
@@ -1270,5 +1827,35 @@ mod tests {
             assert_eq!(parse_toast_xml(&rows[0].payload_xml), Some((String::from("New"), String::new())));
         }
         let _ = fs::remove_dir_all(&test_dir);
+    }
+
+    #[test]
+    fn parse_uia_toast_lines_handles_corewindow_and_chat_popups() {
+        let lines = vec![
+            String::from("New notification"),
+            String::from("Google Chrome"),
+            String::from("YouTube"),
+            String::from("Video mới vừa phát hành"),
+            String::from("Close"),
+        ];
+        assert_eq!(
+            parse_uia_toast_lines("", "Notification", &lines, false),
+            Some((
+                String::from("Google Chrome"),
+                String::from("YouTube"),
+                String::from("Video mới vừa phát hành")
+            ))
+        );
+
+        let chat_only_name = vec![String::from("Zalo")];
+        assert_eq!(
+            parse_uia_toast_lines("Zalo", "Zalo", &chat_only_name, true),
+            Some((
+                String::from("Zalo"),
+                String::from("Có tin nhắn / thông báo mới"),
+                String::from("Bấm để mở ứng dụng")
+            ))
+        );
+        assert_eq!(parse_uia_toast_lines("", "Start", &lines, false), None);
     }
 }

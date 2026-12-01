@@ -475,6 +475,63 @@ pub fn focus_anti_window(island_hwnd: HWND, source: AntiSource) -> bool {
     let Some(target) = search.exact_match.or(search.fallback_match) else {
         return false;
     };
+    bring_window_to_front(target)
+}
+
+struct ExeFocusSearch<'a> {
+    exe_lower: &'a str,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn find_app_window_by_exe_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(lparam.0 as *mut ExeFocusSearch<'_>) };
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return BOOL(1);
+    }
+    let mut cloaked = 0_u32;
+    if unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok()
+        && cloaked != 0
+    {
+        return BOOL(1);
+    }
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err()
+        || (rc.right - rc.left) < 280
+        || (rc.bottom - rc.top) < 200
+    {
+        return BOOL(1);
+    }
+    if read_hwnd_exe_name(hwnd).eq_ignore_ascii_case(search.exe_lower) {
+        search.found = Some(hwnd);
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+pub fn focus_running_app_window_by_exe(exe_lower: &str) -> bool {
+    if exe_lower.trim().is_empty() {
+        return false;
+    }
+    let mut search = ExeFocusSearch {
+        exe_lower: exe_lower.trim(),
+        found: None,
+    };
+    let ptr = &mut search as *mut ExeFocusSearch<'_>;
+    unsafe {
+        let _ = EnumWindows(Some(find_app_window_by_exe_proc), LPARAM(ptr as isize));
+    }
+    search.found.is_some_and(bring_window_to_front)
+}
+
+fn bring_window_to_front(target: HWND) -> bool {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if IsIconic(target).as_bool() {

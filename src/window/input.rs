@@ -1064,6 +1064,22 @@ impl WindowController {
                 };
                 let next = self.normalized_subview_return_mode(saved);
                 self.apply_return_mode(next);
+                if !self.app_notif_queue.is_empty()
+                    && self.config.notifications_enabled
+                    && self.config.visible
+                    && !self.fullscreen_active
+                    && matches!(
+                        self.requested_mode,
+                        IslandMode::Slim | IslandMode::Compact | IslandMode::Expanded
+                    )
+                {
+                    self.app_notif_return_mode = self.requested_mode;
+                    self.app_notif_index = 0;
+                    self.requested_mode = IslandMode::AppNotification;
+                    if !self.mouse_tracked {
+                        self.schedule_app_notif_expire();
+                    }
+                }
             }
             UiAction::ToggleVolumeMute => {
                 self.volume_snapshot.muted = !self.volume_snapshot.muted;

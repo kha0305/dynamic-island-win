@@ -419,11 +419,13 @@ pub fn settings_section_tops(pill: PillRectDip) -> [f32; 4] {
 }
 
 pub fn settings_slider_track_rect(card: UiRectDip) -> UiRectDip {
+    let cy = card.top + card.height() * 0.5;
+    let half_h = 2.5;
     UiRectDip {
         left: card.left + 104.0,
-        top: card.top,
+        top: cy - half_h,
         right: (card.right - 52.0).max(card.left + 140.0),
-        bottom: card.bottom,
+        bottom: cy + half_h,
     }
 }
 

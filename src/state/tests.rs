@@ -75,8 +75,20 @@ fn settings_hitboxes_stay_inside_pill_and_do_not_overlap() {
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ClearThemeImage));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeBg));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeAccent));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeBlur));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeDarkOverlay));
+    let blur_card = hitboxes
+        .iter()
+        .find(|hb| hb.action == UiAction::SeekThemeBlur)
+        .expect("SeekThemeBlur")
+        .rect;
+    let dark_card = hitboxes
+        .iter()
+        .find(|hb| hb.action == UiAction::SeekThemeDarkOverlay)
+        .expect("SeekThemeDarkOverlay")
+        .rect;
+    let blur_track = super::settings_slider_track_rect(blur_card);
+    assert!((blur_track.height() - 5.0).abs() < 0.01);
+    assert!(blur_track.top > blur_card.top && blur_track.bottom < blur_card.bottom);
+    assert!((super::settings_slider_track_rect(dark_card).height() - 5.0).abs() < 0.01);
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleHudDevice));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiMonitor));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiHooks));

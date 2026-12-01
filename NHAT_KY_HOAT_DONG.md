@@ -602,12 +602,27 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
     - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `620,765 bytes`.
   - Quét `EMOJI_HITS=0`.
 
+### Mục #042 — Sửa thanh trượt `Settings` phình to (`Lỗi #026`) & Bắt thêm thông báo đa kênh UIA/banner (`Lỗi #027`)
+- **Thời gian thực hiện:** 2026-12-01T16:36:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/state/hitboxes.rs](src/state/hitboxes.rs) & [src/state/tests.rs](src/state/tests.rs): Sửa `settings_slider_track_rect` trả về thanh mảnh cao `5.0 DIP` căn giữa theo chiều dọc (`cy - 2.5 .. cy + 2.5`) thay vì `30.0 DIP` (khắc phục thanh `Lớp phủ tối` / `Độ mờ nền` vẽ phình to); bổ sung kiểm tra `height() == 5.0` trong test.
+  - [src/notifications.rs](src/notifications.rs) & [src/watcher.rs](src/watcher.rs): Thêm `SetWinEventHook(EVENT_OBJECT_SHOW)` + `wake_event` + đọc `IUIAutomation::ElementFromHandle` (`TextControlTypeId`) cho banner Windows 11 (`ShellExperienceHost.exe` `CoreWindow`, gồm `<toast bannerOnly="true">` và toast xóa nhanh khỏi bảng `Notification`) lẫn popup góc màn hình của các ứng dụng nhắn tin/trình duyệt (`Zalo.exe`, `Telegram.exe`, `Unigram.exe`, `Messenger.exe`, `Discord.exe`, `WhatsApp.exe`, `Viber.exe`, `Chrome.exe`, `msedge.exe`...) kèm khử trùng lặp 6 giây; mở rộng `query_known_apps` lấy thêm ứng dụng Store `app:immersive` có `s:toast = 1`; hỗ trợ kích hoạt lại cửa sổ ứng dụng theo `.exe` qua `focus_running_app_window_by_exe` và lấy icon trực tiếp từ đường dẫn `.exe`; thêm test `parse_uia_toast_lines_handles_corewindow_and_chat_popups`.
+  - [src/window/input.rs](src/window/input.rs): Khi bấm `Quay lại` đóng `Settings`/`AudioDevices` mà đang có thông báo chờ trong hàng đợi, tự chuyển ngay sang `AppNotification` để hiển thị không bị trôi mất.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked -- --nocapture`: **60/60** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`) đạt (`0.39s` + `0.01s`).
+  - `cargo build --release --locked` & đóng gói `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,259,520 bytes` (`VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,746,432 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `636,142 bytes`.
+  - Quét `EMOJI_HITS=0`.
+
 ## Bài học rút ra (`v0.3.6`)
-- **Đọc thông báo Windows 11 ở ứng dụng Win32 unpackaged:** `UserNotificationListener` từ chối hoạt động khi thiếu Package Identity (Sparse MSIX + chứng chỉ tin cậy); dùng `ReadDirectoryChangesW` kết hợp `winsqlite3.dll` có sẵn trong `System32` trên bản sao snapshot giữ 100% tính di động Portable và `0% CPU` lúc chờ. Tuy nhiên cần theo dõi cột `Id` đơn điệu thay cho `[Order]`, loại `-shm` cũ khi sao chép snapshot và mở `SQLITE_OPEN_READWRITE` trên bản sao cô lập để đọc hết `-wal` chưa checkpoint; đồng thời lưu ý các ứng dụng tự vẽ thông báo không qua Windows Toast API (như Zalo Desktop) sẽ không xuất hiện trong `wpndatabase.db`.
-- **Tỷ lệ khung ảnh nền Theme & độ tương phản kính:** Ảnh nền người dùng chọn cần cắt tỷ lệ `compute_cover_crop_rect`, phủ lớp nền tối có thể điều chỉnh (`theme_dark_overlay_pct`) và lớp kính khói `glass_fill` phía trên để chữ trắng vẫn đạt tương phản cao ngay cả khi chọn ảnh sáng.
+- **Đọc thông báo Windows 11 ở ứng dụng Win32 unpackaged:** `UserNotificationListener` từ chối hoạt động khi thiếu Package Identity (Sparse MSIX + chứng chỉ tin cậy); dùng `ReadDirectoryChangesW` kết hợp `winsqlite3.dll` trên bản sao snapshot giữ 100% Portable và `0% CPU` lúc chờ. Tuy nhiên cần kết hợp thêm `SetWinEventHook(EVENT_OBJECT_SHOW)` + `IUIAutomation` (khử trùng lặp theo nội dung) để bắt cả `<toast bannerOnly="true">`, các banner không lưu vào bảng `Notification`, và popup tự vẽ của các ứng dụng chat như Zalo/Telegram.
+- **Tách kích thước hitbox và track thanh trượt:** Không trả chiều cao cả hàng (`30 DIP`) làm `track_rect` cho thanh trượt vì hàm vẽ sẽ tô đặc thanh ở chiều cao đó; giữ `track` mảnh `5 DIP` căn giữa theo trục Y và để `timeline_seek_hit_bounds` nới rộng vùng bắt chuột.
 
 ---
 
 ## Chốt bàn giao cuối phiên (Session Handoff)
-- **Trạng thái hiện tại:** Đã hoàn tất code, kiểm chứng đầy đủ và đóng gói bản `v0.3.6` tại `dist\` (`win-dynamic-island.exe` `1,224,192 bytes`, `WinDynamicIsland-Setup.exe` `1,711,104 bytes`, `WinDynamicIsland-win64.zip` `620,765 bytes`), chuẩn bị commit + push lên Git (`main` + tag `v0.3.6`).
-- **Lưu ý cho phiên tiếp theo:** Tiến trình đang chạy trước đó trên Desktop `Default` (`PID 15220`, `1,217,536 bytes`) chưa bị ghi đè tự động trong lúc build; người dùng chạy [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe) hoặc cập nhật bản release mới để dùng các tùy chọn Theme mới và bản sửa `wpndatabase.db-wal`.
+- **Trạng thái hiện tại:** Đã hoàn tất sửa lỗi thanh trượt & bổ sung bắt thông báo đa kênh, kiểm chứng đầy đủ và đóng gói bản `v0.3.6` mới nhất tại `dist\` (`win-dynamic-island.exe` `1,259,520 bytes`, `WinDynamicIsland-Setup.exe` `1,746,432 bytes`, `WinDynamicIsland-win64.zip` `636,142 bytes`), đã đồng bộ lên `origin/main` và tag `v0.3.6`.
+- **Lưu ý cho phiên tiếp theo:** Bản đang chạy trước đó (`PID 19860`, `1,224,192 bytes`) chưa tự ghi đè trong lúc build; người dùng chạy [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe) để cập nhật bản vừa sửa.
