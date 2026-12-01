@@ -4,6 +4,7 @@ impl WindowController {
     pub(super) fn reset_pointer_and_drag_state(&mut self) -> bool {
         let was_capturing = self.dragging_timeline
             || self.dragging_volume
+            || self.dragging_theme_slider.is_some()
             || self.shelf_drag_candidate.is_some();
         self.cancel_shelf_drag_leave();
         self.shelf.drag_hover = false;
@@ -17,6 +18,7 @@ impl WindowController {
         self.timeline_drag_ratio = None;
         self.dragging_volume = false;
         self.volume_drag_ratio = None;
+        self.dragging_theme_slider = None;
         self.shelf_drag_candidate = None;
         self.drag_render_dirty = false;
         self.wheel_accum.reset();
@@ -58,6 +60,7 @@ impl WindowController {
         if self.mouse_tracked
             && !self.dragging_timeline
             && !self.dragging_volume
+            && self.dragging_theme_slider.is_none()
             && self.shelf_drag_candidate.is_none()
             && !self.is_cursor_actually_over_pill()
         {
@@ -167,6 +170,18 @@ impl WindowController {
                 .as_ref()
                 .is_some_and(|n| n.secondary_label.is_some());
             fill_notice_hitboxes(pill, has_secondary, &mut self.hitbox_scratch);
+        } else if mode == IslandMode::AppNotification {
+            fill_app_notification_hitboxes(
+                pill,
+                self.app_notif_queue.len() > 1,
+                &mut self.hitbox_scratch,
+            );
+        } else if mode == IslandMode::Expanded {
+            fill_expanded_media_hitboxes(
+                pill,
+                self.media_state.sessions.len(),
+                &mut self.hitbox_scratch,
+            );
         } else {
             fill_interactive_hitboxes(pill, mode, &mut self.hitbox_scratch);
         }
@@ -188,6 +203,41 @@ impl WindowController {
             .iter()
             .find(|hb| hb.action == UiAction::SeekVolume)
             .map(|hb| hb.rect)
+    }
+
+    pub(super) fn theme_slider_track_rect(&mut self, slider: ThemeSliderDrag) -> Option<UiRectDip> {
+        if self.current_effective_mode() != IslandMode::Settings {
+            return None;
+        }
+        let pill = self.animator.current_pill();
+        fill_interactive_hitboxes(pill, IslandMode::Settings, &mut self.hitbox_scratch);
+        self.hitbox_scratch
+            .iter()
+            .find(|hb| hb.action == slider.action())
+            .map(|hb| settings_slider_track_rect(hb.rect))
+    }
+
+    pub(super) fn apply_theme_slider_ratio(&mut self, slider: ThemeSliderDrag, ratio: f32) -> bool {
+        let clamped = ratio.clamp(0.0, 1.0);
+        match slider {
+            ThemeSliderDrag::Blur => {
+                let next = (clamped * 28.0).round() as u8;
+                if self.config.theme_blur_px == next {
+                    return false;
+                }
+                self.config.theme_blur_px = next;
+                self.renderer.update_theme_blur(next);
+                true
+            }
+            ThemeSliderDrag::DarkOverlay => {
+                let next = (clamped * 100.0).round() as u8;
+                if self.config.theme_dark_overlay_pct == next {
+                    return false;
+                }
+                self.config.theme_dark_overlay_pct = next;
+                true
+            }
+        }
     }
 
     pub(super) fn handle_mouse_wheel(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -391,6 +441,26 @@ impl WindowController {
             return CaptureChange::Acquire;
         }
 
+        if self.current_effective_mode() == IslandMode::Settings {
+            for slider in [ThemeSliderDrag::Blur, ThemeSliderDrag::DarkOverlay] {
+                if let Some(track) = self.theme_slider_track_rect(slider)
+                    && timeline_seek_hit_bounds(track).contains(x_dip, y_dip)
+                {
+                    let ratio = timeline_ratio_for_x(track, x_dip);
+                    self.dragging_theme_slider = Some(slider);
+                    self.drag_render_dirty = false;
+                    self.hovered_action = Some(slider.action());
+                    let _ = self.apply_theme_slider_ratio(slider, ratio);
+                    unsafe {
+                        SetCursor(Some(self.cursor_hand));
+                    }
+                    self.update_vsync_activity();
+                    self.render_current_frame();
+                    return CaptureChange::Acquire;
+                }
+            }
+        }
+
         self.pressed_action = self.hit_test_action(x_dip, y_dip);
         CaptureChange::None
     }
@@ -399,6 +469,7 @@ impl WindowController {
         self.cancel_auto_collapse();
         self.cancel_compact_to_notch();
         self.cancel_notice_expire();
+        self.cancel_app_notif_expire();
         let (x_dip, y_dip) = self.client_dip_from_lparam(lparam);
 
         if let Some((idx, down_x, down_y)) = self.shelf_drag_candidate {
@@ -434,6 +505,20 @@ impl WindowController {
                     unsafe {
                         SetCursor(Some(self.cursor_hand));
                     }
+                    self.request_smooth_render();
+                }
+            }
+            return None;
+        }
+
+        if let Some(slider) = self.dragging_theme_slider {
+            if let Some(track) = self.theme_slider_track_rect(slider) {
+                let ratio = timeline_ratio_for_x(track, x_dip);
+                self.hovered_action = Some(slider.action());
+                unsafe {
+                    SetCursor(Some(self.cursor_hand));
+                }
+                if self.apply_theme_slider_ratio(slider, ratio) {
                     self.request_smooth_render();
                 }
             }
@@ -531,7 +616,11 @@ impl WindowController {
     }
 
     pub(super) fn handle_mouse_leave(&mut self) {
-        if self.dragging_timeline || self.dragging_volume || self.shelf_drag_candidate.is_some() {
+        if self.dragging_timeline
+            || self.dragging_volume
+            || self.dragging_theme_slider.is_some()
+            || self.shelf_drag_candidate.is_some()
+        {
             return;
         }
         self.mouse_tracked = false;
@@ -577,13 +666,23 @@ impl WindowController {
             if hover_changed && !self.animator.is_animating() {
                 self.render_current_frame();
             }
+        } else if self.requested_mode == IslandMode::AppNotification {
+            self.schedule_app_notif_expire();
+            if hover_changed && !self.animator.is_animating() {
+                self.render_current_frame();
+            }
         } else if hover_changed && !self.animator.is_animating() {
             self.render_current_frame();
         }
     }
 
     pub(super) fn handle_capture_changed(&mut self) {
-        if !self.dragging_timeline && !self.dragging_volume && self.shelf_drag_candidate.is_none() {
+        let had_theme_slider = self.dragging_theme_slider.take().is_some();
+        if !self.dragging_timeline
+            && !self.dragging_volume
+            && !had_theme_slider
+            && self.shelf_drag_candidate.is_none()
+        {
             return;
         }
         let was_hud = self.active_hud.is_some();
@@ -597,6 +696,9 @@ impl WindowController {
         self.pressed_action = None;
         self.mouse_tracked = false;
         self.hovered_action = None;
+        if had_theme_slider {
+            save_config(&self.config);
+        }
         if was_hud {
             self.schedule_hud_expire();
         } else if self.requested_mode == IslandMode::Expanded {
@@ -606,7 +708,7 @@ impl WindowController {
         self.render_current_frame();
     }
 
-    pub(super) fn handle_left_button_up(&mut self, lparam: LPARAM) -> (CaptureChange, bool) {
+    pub(super) fn handle_left_button_up(&mut self, lparam: LPARAM) -> LeftUpOutcome {
         let (x_dip, y_dip) = self.client_dip_from_lparam(lparam);
         let down_pos = self.pointer_down_pos.take();
         let down_action = self.pressed_action.take();
@@ -619,7 +721,7 @@ impl WindowController {
             } else {
                 None
             };
-            return (CaptureChange::Release, inside);
+            return LeftUpOutcome::release(inside);
         }
 
         if self.dragging_volume {
@@ -642,7 +744,27 @@ impl WindowController {
             self.schedule_hud_expire();
             self.update_vsync_activity();
             self.render_current_frame();
-            return (CaptureChange::Release, inside_pill);
+            return LeftUpOutcome::release(inside_pill);
+        }
+
+        if let Some(slider) = self.dragging_theme_slider.take() {
+            self.drag_render_dirty = false;
+            if let Some(track) = self.theme_slider_track_rect(slider) {
+                let ratio = timeline_ratio_for_x(track, x_dip);
+                let _ = self.apply_theme_slider_ratio(slider, ratio);
+            }
+            save_config(&self.config);
+            let pill = self.animator.current_pill();
+            let inside_pill = pill_contains_dip(pill, x_dip, y_dip, 0.0);
+            self.mouse_tracked = false;
+            self.hovered_action = if inside_pill {
+                self.hit_test_action(x_dip, y_dip)
+            } else {
+                None
+            };
+            self.update_vsync_activity();
+            self.render_current_frame();
+            return LeftUpOutcome::release(inside_pill);
         }
 
         if self.dragging_timeline {
@@ -668,7 +790,7 @@ impl WindowController {
             }
             self.update_vsync_activity();
             self.render_current_frame();
-            return (CaptureChange::Release, inside_pill);
+            return LeftUpOutcome::release(inside_pill);
         }
 
         let up_action = self.hit_test_action(x_dip, y_dip);
@@ -676,7 +798,7 @@ impl WindowController {
             if up_action == Some(pressed) {
                 if pressed == UiAction::SeekTimeline {
                     self.handle_timeline_seek(x_dip);
-                    return (CaptureChange::None, false);
+                    return LeftUpOutcome::none();
                 }
                 if pressed == UiAction::SeekVolume {
                     if let Some(track) = self.current_volume_track_rect() {
@@ -684,18 +806,25 @@ impl WindowController {
                         self.apply_local_volume(ratio, ratio > 0.004);
                         self.render_current_frame();
                     }
-                    return (CaptureChange::None, false);
+                    return LeftUpOutcome::none();
+                }
+                if pressed == UiAction::ChooseThemeImage {
+                    return LeftUpOutcome {
+                        capture: CaptureChange::None,
+                        rearm_track: false,
+                        open_theme_picker: true,
+                    };
                 }
                 self.execute_ui_action(pressed);
             }
             // Nếu bấm vào một nút nhưng nhả chuột trượt ra ngoài nút -> bỏ qua, không thu gọn nhầm.
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         if let Some(action) = up_action {
             if action == UiAction::SeekTimeline {
                 self.handle_timeline_seek(x_dip);
-                return (CaptureChange::None, false);
+                return LeftUpOutcome::none();
             }
             if action == UiAction::SeekVolume {
                 if let Some(track) = self.current_volume_track_rect() {
@@ -703,10 +832,17 @@ impl WindowController {
                     self.apply_local_volume(ratio, ratio > 0.004);
                     self.render_current_frame();
                 }
-                return (CaptureChange::None, false);
+                return LeftUpOutcome::none();
+            }
+            if action == UiAction::ChooseThemeImage {
+                return LeftUpOutcome {
+                    capture: CaptureChange::None,
+                    rearm_track: false,
+                    open_theme_picker: true,
+                };
             }
             self.execute_ui_action(action);
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         let pill = self.animator.current_pill();
@@ -722,16 +858,21 @@ impl WindowController {
                 self.hovered_header = false;
                 self.apply_target_and_render();
             }
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         if !pill_contains_dip(pill, x_dip, y_dip, 2.0) {
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         if self.active_hud.is_some() {
             self.clear_hud();
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
+        }
+
+        if self.requested_mode == IslandMode::AppNotification {
+            self.execute_ui_action(UiAction::AppNotifOpen);
+            return LeftUpOutcome::none();
         }
 
         if matches!(
@@ -750,17 +891,17 @@ impl WindowController {
                     self.execute_ui_action(UiAction::BackToMedia);
                 }
             }
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         if self.requested_mode == IslandMode::Notice {
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         if self.requested_mode == IslandMode::Expanded
             && !should_collapse_expanded_on_blank_click(pill, click_down, (x_dip, y_dip))
         {
-            return (CaptureChange::None, false);
+            return LeftUpOutcome::none();
         }
 
         self.requested_mode = match self.requested_mode {
@@ -778,6 +919,7 @@ impl WindowController {
                 self.anti_expanded_key = None;
                 self.collapsed_rest_mode()
             }
+            IslandMode::AppNotification => IslandMode::AppNotification,
             IslandMode::Settings => IslandMode::Settings,
             IslandMode::AudioDevices => IslandMode::AudioDevices,
             IslandMode::Notice => IslandMode::Notice,
@@ -797,7 +939,7 @@ impl WindowController {
         }
         self.hovered_action = None;
         self.apply_target_and_render();
-        (CaptureChange::None, false)
+        LeftUpOutcome::none()
     }
 
     pub(super) fn commit_timeline_seek_ratio(&mut self, ratio: f32) {
@@ -1094,6 +1236,54 @@ impl WindowController {
                 }
                 return;
             }
+            UiAction::SelectMediaSession(idx) => {
+                self.select_media_session_at(idx);
+                return;
+            }
+            UiAction::ToggleMediaSwitchMode => {
+                self.config.media_switch_mode = match self.config.media_switch_mode {
+                    MediaSwitchMode::AutoFollow => MediaSwitchMode::Manual,
+                    MediaSwitchMode::Manual => MediaSwitchMode::AutoFollow,
+                };
+                if let Some(worker) = &self.media_worker {
+                    worker.send_command(MediaCommand::SetSwitchMode(self.config.media_switch_mode));
+                }
+                save_config(&self.config);
+            }
+            UiAction::AppNotifOpen => {
+                self.open_current_app_notification();
+                return;
+            }
+            UiAction::AppNotifNext => {
+                self.advance_app_notification();
+                return;
+            }
+            UiAction::AppNotifDismiss => {
+                self.dismiss_current_app_notification();
+                return;
+            }
+            UiAction::ChooseThemeImage => return,
+            UiAction::ClearThemeImage => {
+                remove_custom_theme_file(self.config.custom_theme_file.as_deref());
+                self.config.custom_theme_file = None;
+                self.renderer.set_custom_theme(
+                    None,
+                    self.config.theme_blur_px,
+                    self.config.theme_accent_enabled,
+                );
+                save_config(&self.config);
+            }
+            UiAction::ToggleThemeBg => {
+                self.config.theme_bg_enabled = !self.config.theme_bg_enabled;
+                save_config(&self.config);
+            }
+            UiAction::ToggleThemeAccent => {
+                self.config.theme_accent_enabled = !self.config.theme_accent_enabled;
+                self.renderer
+                    .sync_theme_accent(self.config.theme_accent_enabled);
+                save_config(&self.config);
+            }
+            UiAction::SeekThemeBlur | UiAction::SeekThemeDarkOverlay => return,
             UiAction::ToggleShelf => {
                 self.shelf_auto_opened_by_drag = false;
                 self.shelf.open = !self.shelf.open;

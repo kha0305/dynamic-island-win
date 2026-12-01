@@ -6,7 +6,7 @@ use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
-    PlaybackInfoChangedEventArgs, TimelinePropertiesChangedEventArgs,
+    PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
 use windows::Storage::Streams::{DataReader, IInputStream};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -20,7 +20,10 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUnini
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::Interface;
 
-use crate::state::{MediaDisplayState, TimelineState, current_windows_filetime_ticks};
+use crate::state::{
+    MediaDisplayState, MediaSessionSummary, MediaSwitchMode, TimelineState,
+    current_windows_filetime_ticks,
+};
 
 pub const WM_APP_MEDIA_UPDATE: u32 = WM_APP + 3;
 
@@ -50,6 +53,9 @@ pub struct MediaUpdate {
 #[derive(Debug, Clone, Copy)]
 pub enum MediaCommand {
     Refresh { check_artwork: bool },
+    SessionEvent { id: u64, check_artwork: bool },
+    SelectSession(u64),
+    SetSwitchMode(MediaSwitchMode),
     TogglePlayPause,
     Next,
     Previous,
@@ -64,7 +70,7 @@ pub struct MediaWorker {
 }
 
 impl MediaWorker {
-    pub fn start(hwnd: HWND) -> Self {
+    pub fn start(hwnd: HWND, switch_mode: MediaSwitchMode) -> Self {
         let hwnd_raw = hwnd.0 as isize;
         let (cmd_tx, cmd_rx) = mpsc::channel::<MediaCommand>();
         let (update_tx, update_rx) = mpsc::channel::<MediaUpdate>();
@@ -73,7 +79,7 @@ impl MediaWorker {
         let handle = thread::Builder::new()
             .name(String::from("gsmtc-media-worker"))
             .spawn(move || {
-                media_worker_loop(hwnd_raw, cmd_rx, refresh_tx, update_tx);
+                media_worker_loop(hwnd_raw, switch_mode, cmd_rx, refresh_tx, update_tx);
             })
             .ok();
 
@@ -132,109 +138,320 @@ impl Drop for WinRtGuard {
     }
 }
 
-struct SessionTracker {
-    session: Option<GlobalSystemMediaTransportControlsSession>,
+#[derive(Debug, Clone, Copy)]
+pub struct SessionSelectionCandidate {
+    pub id: u64,
+    pub is_playing: bool,
+    pub last_played_seq: u64,
+}
+
+pub fn choose_active_session_id(
+    candidates: &[SessionSelectionCandidate],
+    switch_mode: MediaSwitchMode,
+    selected_id: Option<u64>,
+    windows_current_id: Option<u64>,
+) -> Option<u64> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].id);
+    }
+
+    let selected_exists = selected_id.filter(|id| candidates.iter().any(|c| c.id == *id));
+    if switch_mode == MediaSwitchMode::Manual && selected_exists.is_some() {
+        return selected_exists;
+    }
+
+    if let Some(best_playing) = candidates
+        .iter()
+        .filter(|c| c.is_playing)
+        .max_by_key(|c| {
+            let is_win_cur = u8::from(windows_current_id == Some(c.id));
+            (c.last_played_seq, is_win_cur)
+        })
+    {
+        return Some(best_playing.id);
+    }
+
+    if let Some(id) = selected_exists {
+        return Some(id);
+    }
+    if let Some(win_id) = windows_current_id.filter(|id| candidates.iter().any(|c| c.id == *id)) {
+        return Some(win_id);
+    }
+    candidates
+        .iter()
+        .max_by_key(|c| c.last_played_seq)
+        .map(|c| c.id)
+}
+
+struct TrackedSession {
+    id: u64,
+    session: GlobalSystemMediaTransportControlsSession,
     props_token: i64,
     playback_token: i64,
     timeline_token: i64,
+    aumid: String,
+    source_app: String,
+    is_playing: bool,
+    title: String,
+    artist: String,
+    timeline: TimelineState,
+    props: Option<windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties>,
+    last_played_seq: u64,
 }
 
-impl SessionTracker {
-    fn new() -> Self {
-        Self {
-            session: None,
-            props_token: 0,
-            playback_token: 0,
-            timeline_token: 0,
-        }
-    }
-
-    fn detach(&mut self) {
-        if let Some(sess) = self.session.take() {
-            if self.props_token != 0 {
-                let _ = sess.RemoveMediaPropertiesChanged(self.props_token);
-                self.props_token = 0;
-            }
-            if self.playback_token != 0 {
-                let _ = sess.RemovePlaybackInfoChanged(self.playback_token);
-                self.playback_token = 0;
-            }
-            if self.timeline_token != 0 {
-                let _ = sess.RemoveTimelinePropertiesChanged(self.timeline_token);
-                self.timeline_token = 0;
-            }
-        }
-    }
-
-    fn attach(
-        &mut self,
-        new_session: Option<GlobalSystemMediaTransportControlsSession>,
+impl TrackedSession {
+    fn new(
+        id: u64,
+        session: GlobalSystemMediaTransportControlsSession,
         cmd_tx: &Sender<MediaCommand>,
-    ) -> bool {
-        let same = match (&self.session, &new_session) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => true,
-            _ => false,
-        };
-        if same && self.session.is_some() {
-            return false;
-        }
-
-        self.detach();
-        let Some(sess) = new_session else {
-            return true;
-        };
+        seq: &mut u64,
+    ) -> Self {
+        let mut props_token = 0i64;
+        let mut playback_token = 0i64;
+        let mut timeline_token = 0i64;
 
         let tx1 = cmd_tx.clone();
-        if let Ok(token) = sess.MediaPropertiesChanged(&TypedEventHandler::<
+        if let Ok(token) = session.MediaPropertiesChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSession,
             MediaPropertiesChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx1.send(MediaCommand::Refresh { check_artwork: true });
+            let _ = tx1.send(MediaCommand::SessionEvent {
+                id,
+                check_artwork: true,
+            });
             Ok(())
         })) {
-            self.props_token = token;
+            props_token = token;
         }
 
         let tx2 = cmd_tx.clone();
-        if let Ok(token) = sess.PlaybackInfoChanged(&TypedEventHandler::<
+        if let Ok(token) = session.PlaybackInfoChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSession,
             PlaybackInfoChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx2.send(MediaCommand::Refresh {
+            let _ = tx2.send(MediaCommand::SessionEvent {
+                id,
                 check_artwork: false,
             });
             Ok(())
         })) {
-            self.playback_token = token;
+            playback_token = token;
         }
 
         let tx3 = cmd_tx.clone();
-        if let Ok(token) = sess.TimelinePropertiesChanged(&TypedEventHandler::<
+        if let Ok(token) = session.TimelinePropertiesChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSession,
             TimelinePropertiesChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx3.send(MediaCommand::Refresh {
+            let _ = tx3.send(MediaCommand::SessionEvent {
+                id,
                 check_artwork: false,
             });
             Ok(())
         })) {
-            self.timeline_token = token;
+            timeline_token = token;
         }
 
-        self.session = Some(sess);
-        true
+        let raw_aumid = session
+            .SourceAppUserModelId()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let source_app = friendly_source_name(&raw_aumid);
+
+        let mut item = Self {
+            id,
+            session,
+            props_token,
+            playback_token,
+            timeline_token,
+            aumid: raw_aumid,
+            source_app,
+            is_playing: false,
+            title: String::new(),
+            artist: String::new(),
+            timeline: TimelineState::default(),
+            props: None,
+            last_played_seq: 0,
+        };
+        item.refresh_metadata(true, seq);
+        item
+    }
+
+    fn detach(&mut self) {
+        if self.props_token != 0 {
+            let _ = self.session.RemoveMediaPropertiesChanged(self.props_token);
+            self.props_token = 0;
+        }
+        if self.playback_token != 0 {
+            let _ = self.session.RemovePlaybackInfoChanged(self.playback_token);
+            self.playback_token = 0;
+        }
+        if self.timeline_token != 0 {
+            let _ = self.session.RemoveTimelinePropertiesChanged(self.timeline_token);
+            self.timeline_token = 0;
+        }
+    }
+
+    fn refresh_metadata(&mut self, fetch_props: bool, seq: &mut u64) {
+        let was_playing = self.is_playing;
+        self.is_playing = self
+            .session
+            .GetPlaybackInfo()
+            .and_then(|info| info.PlaybackStatus())
+            .is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+        if self.is_playing && (!was_playing || self.last_played_seq == 0) {
+            *seq += 1;
+            self.last_played_seq = *seq;
+        }
+        self.timeline = read_timeline_state(&self.session);
+
+        if fetch_props || self.props.is_none() {
+            let props = self
+                .session
+                .TryGetMediaPropertiesAsync()
+                .ok()
+                .and_then(|op| op.join().ok());
+            let raw_title = props
+                .as_ref()
+                .and_then(|p| p.Title().ok())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+            let raw_artist = props
+                .as_ref()
+                .and_then(|p| p.Artist().ok())
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default();
+
+            self.title = if raw_title.trim().is_empty() {
+                if self.source_app.is_empty() {
+                    String::from("Đang phát phương tiện")
+                } else {
+                    self.source_app.clone()
+                }
+            } else {
+                raw_title.trim().to_string()
+            };
+            self.artist = if raw_artist.trim().is_empty() {
+                if self.source_app.is_empty() {
+                    String::from("Không rõ nghệ sĩ")
+                } else {
+                    self.source_app.clone()
+                }
+            } else {
+                raw_artist.trim().to_string()
+            };
+            self.props = props;
+        }
     }
 }
 
-impl Drop for SessionTracker {
+impl Drop for TrackedSession {
     fn drop(&mut self) {
         self.detach();
     }
 }
 
+struct MultiSessionManager {
+    sessions: Vec<TrackedSession>,
+    next_id: u64,
+    play_seq: u64,
+    active_id: Option<u64>,
+    switch_mode: MediaSwitchMode,
+}
+
+impl MultiSessionManager {
+    fn new(switch_mode: MediaSwitchMode) -> Self {
+        Self {
+            sessions: Vec::new(),
+            next_id: 1,
+            play_seq: 0,
+            active_id: None,
+            switch_mode,
+        }
+    }
+
+    fn sync_from_manager(
+        &mut self,
+        mgr: &GlobalSystemMediaTransportControlsSessionManager,
+        cmd_tx: &Sender<MediaCommand>,
+    ) {
+        let mut list = Vec::new();
+        if let Ok(vec_view) = mgr.GetSessions()
+            && let Ok(count) = vec_view.Size()
+        {
+            for idx in 0..count {
+                if let Ok(sess) = vec_view.GetAt(idx) {
+                    list.push(sess);
+                }
+            }
+        }
+        if list.is_empty()
+            && let Ok(cur) = mgr.GetCurrentSession()
+        {
+            list.push(cur);
+        }
+
+        let mut old = std::mem::take(&mut self.sessions);
+        let mut next_sessions = Vec::with_capacity(list.len());
+        for com_sess in list {
+            if let Some(pos) = old.iter().position(|t| t.session == com_sess) {
+                let mut reused = old.swap_remove(pos);
+                reused.refresh_metadata(false, &mut self.play_seq);
+                next_sessions.push(reused);
+            } else {
+                let id = self.next_id;
+                self.next_id += 1;
+                next_sessions.push(TrackedSession::new(id, com_sess, cmd_tx, &mut self.play_seq));
+            }
+        }
+        drop(old);
+        self.sessions = next_sessions;
+    }
+
+    fn refresh_session(&mut self, id: u64, fetch_props: bool) {
+        if let Some(item) = self.sessions.iter_mut().find(|s| s.id == id) {
+            item.refresh_metadata(fetch_props, &mut self.play_seq);
+        }
+    }
+
+    fn select_active(&mut self, mgr: &GlobalSystemMediaTransportControlsSessionManager) -> bool {
+        let win_cur = mgr.GetCurrentSession().ok().and_then(|cur| {
+            self.sessions
+                .iter()
+                .find(|s| s.session == cur)
+                .map(|s| s.id)
+        });
+        let candidates: Vec<SessionSelectionCandidate> = self
+            .sessions
+            .iter()
+            .map(|s| SessionSelectionCandidate {
+                id: s.id,
+                is_playing: s.is_playing,
+                last_played_seq: s.last_played_seq,
+            })
+            .collect();
+        let next = choose_active_session_id(&candidates, self.switch_mode, self.active_id, win_cur);
+        let changed = next != self.active_id;
+        self.active_id = next;
+        changed
+    }
+
+    fn active_session(&self) -> Option<&TrackedSession> {
+        let id = self.active_id?;
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn detach_all(&mut self) {
+        self.sessions.clear();
+    }
+}
+
 fn media_worker_loop(
     hwnd_raw: isize,
+    switch_mode: MediaSwitchMode,
     cmd_rx: Receiver<MediaCommand>,
     cmd_tx: Sender<MediaCommand>,
     update_tx: Sender<MediaUpdate>,
@@ -247,30 +464,45 @@ fn media_worker_loop(
         .ok()
         .and_then(|op| op.join().ok());
 
-    let mut manager_token = 0i64;
+    let mut cur_token = 0i64;
+    let mut sessions_token = 0i64;
     if let Some(mgr) = &manager {
         let tx = cmd_tx.clone();
         if let Ok(token) = mgr.CurrentSessionChanged(&TypedEventHandler::<
             GlobalSystemMediaTransportControlsSessionManager,
             CurrentSessionChangedEventArgs,
         >::new(move |_, _| {
-            let _ = tx.send(MediaCommand::Refresh { check_artwork: true });
+            let _ = tx.send(MediaCommand::Refresh {
+                check_artwork: true,
+            });
             Ok(())
         })) {
-            manager_token = token;
+            cur_token = token;
+        }
+        let tx2 = cmd_tx.clone();
+        if let Ok(token) = mgr.SessionsChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSessionManager,
+            SessionsChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = tx2.send(MediaCommand::Refresh {
+                check_artwork: true,
+            });
+            Ok(())
+        })) {
+            sessions_token = token;
         }
     }
 
-    let mut tracker = SessionTracker::new();
+    let mut multi = MultiSessionManager::new(switch_mode);
     let mut last_display = MediaDisplayState::default();
     let mut last_artwork_hash: Option<u64> = None;
 
     if let Some(mgr) = &manager {
+        multi.sync_from_manager(mgr, &cmd_tx);
+        let _ = multi.select_active(mgr);
         push_snapshot(
             hwnd_raw,
-            mgr,
-            &mut tracker,
-            &cmd_tx,
+            &multi,
             &update_tx,
             wic_factory.as_ref(),
             &mut last_display,
@@ -279,76 +511,118 @@ fn media_worker_loop(
         );
     }
 
-    while let Ok(first_cmd) = cmd_rx.recv() {
-        let mut should_stop = matches!(first_cmd, MediaCommand::Stop);
-        let mut need_refresh = matches!(first_cmd, MediaCommand::Refresh { .. });
-        let mut check_artwork = matches!(
-            first_cmd,
-            MediaCommand::Refresh {
-                check_artwork: true
-            }
-        );
-        let mut pending_control = match first_cmd {
-            MediaCommand::TogglePlayPause
-            | MediaCommand::Next
-            | MediaCommand::Previous
-            | MediaCommand::Seek(_) => Some(first_cmd),
-            _ => None,
-        };
+    struct PendingMediaBatch {
+        should_stop: bool,
+        need_sync_all: bool,
+        check_artwork: bool,
+        dirty_sessions: Vec<(u64, bool)>,
+        pending_select: Option<u64>,
+        pending_mode: Option<MediaSwitchMode>,
+        pending_control: Option<MediaCommand>,
+    }
 
-        while let Ok(next_cmd) = cmd_rx.try_recv() {
-            match next_cmd {
-                MediaCommand::Stop => {
-                    should_stop = true;
-                    break;
-                }
+    impl PendingMediaBatch {
+        fn push(&mut self, cmd: MediaCommand) {
+            match cmd {
+                MediaCommand::Stop => self.should_stop = true,
                 MediaCommand::Refresh { check_artwork: art } => {
-                    need_refresh = true;
-                    check_artwork |= art;
+                    self.need_sync_all = true;
+                    self.check_artwork |= art;
                 }
+                MediaCommand::SessionEvent {
+                    id,
+                    check_artwork: art,
+                } => {
+                    self.check_artwork |= art;
+                    if let Some(entry) = self.dirty_sessions.iter_mut().find(|(sid, _)| *sid == id) {
+                        entry.1 |= art;
+                    } else {
+                        self.dirty_sessions.push((id, art));
+                    }
+                }
+                MediaCommand::SelectSession(id) => self.pending_select = Some(id),
+                MediaCommand::SetSwitchMode(mode) => self.pending_mode = Some(mode),
                 MediaCommand::TogglePlayPause
                 | MediaCommand::Next
                 | MediaCommand::Previous
-                | MediaCommand::Seek(_) => {
-                    pending_control = Some(next_cmd);
-                }
+                | MediaCommand::Seek(_) => self.pending_control = Some(cmd),
             }
         }
+    }
 
-        if should_stop {
+    while let Ok(first_cmd) = cmd_rx.recv() {
+        let mut batch = PendingMediaBatch {
+            should_stop: false,
+            need_sync_all: false,
+            check_artwork: false,
+            dirty_sessions: Vec::new(),
+            pending_select: None,
+            pending_mode: None,
+            pending_control: None,
+        };
+        batch.push(first_cmd);
+        while !batch.should_stop
+            && let Ok(next_cmd) = cmd_rx.try_recv()
+        {
+            batch.push(next_cmd);
+        }
+
+        if batch.should_stop {
             break;
         }
 
-        if let Some(ctrl_cmd) = pending_control
-            && let Some(sess) = tracker
-                .session
-                .clone()
+        if let Some(mode) = batch.pending_mode {
+            multi.switch_mode = mode;
+        }
+        if let Some(id) = batch.pending_select
+            && multi.sessions.iter().any(|s| s.id == id)
+        {
+            multi.active_id = Some(id);
+            batch.check_artwork = true;
+        }
+
+        if let Some(ctrl_cmd) = batch.pending_control
+            && let Some(sess) = multi
+                .active_session()
+                .map(|s| s.session.clone())
                 .or_else(|| manager.as_ref().and_then(|m| m.GetCurrentSession().ok()))
         {
             execute_control_command(&sess, ctrl_cmd);
-            need_refresh = true;
+            batch.need_sync_all = true;
         }
 
-        if need_refresh && let Some(mgr) = &manager {
+        if let Some(mgr) = &manager {
+            if batch.need_sync_all {
+                multi.sync_from_manager(mgr, &cmd_tx);
+            }
+            for (sid, fetch_props) in batch.dirty_sessions {
+                multi.refresh_session(sid, fetch_props);
+            }
+            let active_changed = if batch.pending_select.is_some() {
+                false
+            } else {
+                multi.select_active(mgr)
+            };
             push_snapshot(
                 hwnd_raw,
-                mgr,
-                &mut tracker,
-                &cmd_tx,
+                &multi,
                 &update_tx,
                 wic_factory.as_ref(),
                 &mut last_display,
                 &mut last_artwork_hash,
-                check_artwork,
+                batch.check_artwork || active_changed || batch.pending_select.is_some(),
             );
         }
     }
 
-    tracker.detach();
-    if let Some(mgr) = &manager
-        && manager_token != 0
-    {
-        let _ = mgr.RemoveCurrentSessionChanged(manager_token);
+    multi.detach_all();
+    if let Some(mgr) = &manager {
+        if cur_token != 0 {
+            let _ = mgr.RemoveCurrentSessionChanged(cur_token);
+        }
+        if sessions_token != 0 {
+            let _ = mgr.RemoveSessionsChanged(sessions_token);
+        }
     }
 }
 
@@ -377,26 +651,21 @@ fn execute_control_command(
                 let _ = op.join();
             }
         }
-        MediaCommand::Refresh { .. } | MediaCommand::Stop => {}
+        _ => {}
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn push_snapshot(
     hwnd_raw: isize,
-    manager: &GlobalSystemMediaTransportControlsSessionManager,
-    tracker: &mut SessionTracker,
-    cmd_tx: &Sender<MediaCommand>,
+    multi: &MultiSessionManager,
     update_tx: &Sender<MediaUpdate>,
     wic: Option<&IWICImagingFactory>,
     last_display: &mut MediaDisplayState,
     last_artwork_hash: &mut Option<u64>,
     force_check_artwork: bool,
 ) {
-    let current = manager.GetCurrentSession().ok();
-    let session_changed = tracker.attach(current, cmd_tx);
-
-    let Some(session) = tracker.session.as_ref() else {
+    let Some(active) = multi.active_session() else {
         let empty = MediaDisplayState::default();
         if *last_display != empty || last_artwork_hash.is_some() {
             *last_display = empty.clone();
@@ -410,73 +679,45 @@ fn push_snapshot(
         return;
     };
 
-    let raw_aumid = session
-        .SourceAppUserModelId()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let source_app = friendly_source_name(&raw_aumid);
+    let sessions: Vec<MediaSessionSummary> = multi
+        .sessions
+        .iter()
+        .map(|s| MediaSessionSummary {
+            id: s.id,
+            aumid: s.aumid.clone(),
+            source_app: if s.source_app.is_empty() {
+                format!("App {}", s.id)
+            } else {
+                s.source_app.clone()
+            },
+            title: s.title.clone(),
+            is_playing: s.is_playing,
+            is_active: s.id == active.id,
+        })
+        .collect();
 
-    let is_playing = session
-        .GetPlaybackInfo()
-        .and_then(|info| info.PlaybackStatus())
-        .is_ok_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-
-    let timeline = read_timeline_state(session);
-
-    let props = session
-        .TryGetMediaPropertiesAsync()
-        .ok()
-        .and_then(|op| op.join().ok());
-
-    let raw_title = props
-        .as_ref()
-        .and_then(|p| p.Title().ok())
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let raw_artist = props
-        .as_ref()
-        .and_then(|p| p.Artist().ok())
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-
-    let title = if raw_title.trim().is_empty() {
-        if source_app.is_empty() {
-            String::from("Đang phát phương tiện")
-        } else {
-            source_app.clone()
-        }
-    } else {
-        raw_title.trim().to_string()
-    };
-    let artist = if raw_artist.trim().is_empty() {
-        if source_app.is_empty() {
-            String::from("Không rõ nghệ sĩ")
-        } else {
-            source_app.clone()
-        }
-    } else {
-        raw_artist.trim().to_string()
-    };
-
-    let track_meta_changed = last_display.title != title
-        || last_display.artist != artist
-        || last_display.source_app != source_app
+    let session_changed = last_display.active_session_id != active.id;
+    let track_meta_changed = last_display.title != active.title
+        || last_display.artist != active.artist
+        || last_display.source_app != active.source_app
         || !last_display.has_session;
 
     let next_display = MediaDisplayState {
         has_session: true,
-        is_playing,
-        title,
-        artist,
-        source_app,
-        timeline,
+        is_playing: active.is_playing,
+        title: active.title.clone(),
+        artist: active.artist.clone(),
+        source_app: active.source_app.clone(),
+        active_session_id: active.id,
+        timeline: active.timeline,
+        sessions,
     };
 
     let should_check_art =
         session_changed || track_meta_changed || force_check_artwork || last_artwork_hash.is_none();
 
     let artwork = if should_check_art {
-        match (wic, props.as_ref()) {
+        match (wic, active.props.as_ref()) {
             (Some(factory), Some(media_props)) => {
                 fetch_artwork_if_changed(factory, media_props, last_artwork_hash)
             }
@@ -749,5 +990,50 @@ mod tests {
         let h2 = fnv1a64(b"youtube-video-thumb-bytes");
         assert_ne!(h1, h2);
         assert_eq!(h1, fnv1a64(b"chrome-icon-bytes"));
+    }
+
+    #[test]
+    fn multi_session_selection_supports_autofollow_and_manual() {
+        let list = [
+            SessionSelectionCandidate {
+                id: 1,
+                is_playing: false,
+                last_played_seq: 10,
+            },
+            SessionSelectionCandidate {
+                id: 2,
+                is_playing: true,
+                last_played_seq: 12,
+            },
+            SessionSelectionCandidate {
+                id: 3,
+                is_playing: true,
+                last_played_seq: 18,
+            },
+        ];
+        // AutoFollow chọn session đang phát mới nhất (id=3).
+        assert_eq!(
+            choose_active_session_id(&list, MediaSwitchMode::AutoFollow, Some(1), Some(2)),
+            Some(3)
+        );
+        // Manual giữ nguyên session đã ghim (id=1) dù id=2,3 đang phát.
+        assert_eq!(
+            choose_active_session_id(&list, MediaSwitchMode::Manual, Some(1), Some(3)),
+            Some(1)
+        );
+        // Nếu session đang ghim bị đóng, Manual tự rơi về session đang phát mới nhất.
+        assert_eq!(
+            choose_active_session_id(&list, MediaSwitchMode::Manual, Some(99), Some(2)),
+            Some(3)
+        );
+        // Khi chỉ có 1 session, luôn giữ session đó như v0.3.5.
+        assert_eq!(
+            choose_active_session_id(&list[..1], MediaSwitchMode::AutoFollow, None, None),
+            Some(1)
+        );
+        assert_eq!(
+            choose_active_session_id(&[], MediaSwitchMode::AutoFollow, Some(1), None),
+            None
+        );
     }
 }

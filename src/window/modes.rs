@@ -94,7 +94,7 @@ impl WindowController {
     pub(super) fn current_effective_mode(&self) -> IslandMode {
         effective_mode(
             self.requested_mode,
-            self.config,
+            &self.config,
             self.fullscreen_active,
             self.media_state.has_session,
             self.active_hud.is_some() || self.anti_display_snapshot().is_some(),
@@ -164,6 +164,10 @@ impl WindowController {
                 // Ẩn ngay khi vào Fullscreen để không đè khung hình lên game hoặc video.
                 let need_release = self.reset_pointer_and_drag_state();
                 self.clear_hud_state_quiet();
+                self.clear_app_notifications_quiet();
+                if self.requested_mode == IslandMode::AppNotification {
+                    self.requested_mode = self.collapsed_rest_mode();
+                }
                 self.animator = IslandAnimator::new(IslandMode::Hidden);
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -220,8 +224,11 @@ impl WindowController {
     pub(super) fn apply_target_and_render(&mut self) {
         let was_animating = self.animator.is_animating();
         let mode = self.current_effective_mode();
-        self.animator
-            .set_target_mode_with_audio_count(mode, self.audio_devices.len());
+        self.animator.set_target_mode_with_counts(
+            mode,
+            self.audio_devices.len(),
+            self.media_state.sessions.len(),
+        );
 
         if mode != IslandMode::Hidden {
             unsafe {
@@ -295,7 +302,8 @@ impl WindowController {
             self.anti_spinner_phase = (self.anti_spinner_phase + 0.34) % std::f32::consts::TAU;
         }
 
-        let is_dragging = self.dragging_timeline || self.dragging_volume;
+        let is_dragging =
+            self.dragging_timeline || self.dragging_volume || self.dragging_theme_slider.is_some();
         let should_render = still_animating
             || was_animating
             || (is_dragging && self.drag_render_dirty)
@@ -329,8 +337,11 @@ impl WindowController {
                 self.current_effective_mode(),
                 IslandMode::Compact | IslandMode::Slim
             );
-        let ticker_mode =
-            if self.animator.is_animating() || self.dragging_timeline || self.dragging_volume {
+        let ticker_mode = if self.animator.is_animating()
+            || self.dragging_timeline
+            || self.dragging_volume
+            || self.dragging_theme_slider.is_some()
+        {
                 TickerMode::VSync
             } else if vis_active || self.is_anti_spinner_active() {
                 TickerMode::VisualizerSlow
@@ -421,12 +432,17 @@ impl WindowController {
             scroll: self.shelf.scroll,
         };
 
+        let active_notif = if display_mode == IslandMode::AppNotification {
+            self.app_notif_queue.get(self.app_notif_index)
+        } else {
+            None
+        };
         let frame = RenderFrameInput {
             pill,
             mode: display_mode,
             pill_opacity: self.animator.opacity.value,
             content_alpha: self.animator.content_alpha.value,
-            config: self.config,
+            config: &self.config,
             media: &self.media_state,
             active_hud: if display_mode == IslandMode::Compact {
                 self.active_hud
@@ -465,6 +481,9 @@ impl WindowController {
             anti_secondary: anti_secondary.as_ref(),
             anti_hooks_installed: self.anti_hooks_installed,
             anti_spinner_phase: self.anti_spinner_phase,
+            app_notification: active_notif,
+            app_notif_index: self.app_notif_index,
+            app_notif_total: self.app_notif_queue.len(),
             shelf: shelf_view,
         };
         let _ = self.renderer.render(&frame);
@@ -503,8 +522,11 @@ impl WindowController {
             if already_covers_rect && extras_unchanged {
                 return;
             }
-            let (tw, th, _, _) =
-                target_dimensions_for_state(self.animator.target_mode, self.audio_devices.len());
+            let (tw, th, _, _) = target_dimensions_for_view(
+                self.animator.target_mode,
+                self.audio_devices.len(),
+                self.media_state.sessions.len(),
+            );
             let t_top = target_top_for_mode(self.animator.target_mode);
             let t_left = (MAX_SURFACE_WIDTH_DIP - tw) * 0.5;
             let left = (pill.left.min(t_left) - 14.0).max(0.0);
@@ -720,5 +742,11 @@ impl WindowController {
         {
             self.schedule_compact_to_notch();
         }
+    }
+
+    pub(super) fn clear_app_notifications_quiet(&mut self) {
+        self.cancel_app_notif_expire();
+        self.app_notif_queue.clear();
+        self.app_notif_index = 0;
     }
 }

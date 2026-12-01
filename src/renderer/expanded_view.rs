@@ -2,7 +2,8 @@ use super::*;
 
 impl IslandRenderer {
     pub(super) unsafe fn draw_expanded(&mut self, canvas: DrawCanvas<'_>, input: &RenderFrameInput<'_>) {
-        let p = virtual_pill_anchored(input.pill, 424.0, 160.0, false);
+        let target_h = expanded_height_for_sessions(input.media.sessions.len());
+        let p = virtual_pill_anchored(input.pill, 424.0, target_h, false);
         let art_size = 64.0;
         let art_x = p.left + 18.0;
         let art_y = p.top + 16.0;
@@ -131,7 +132,7 @@ impl IslandRenderer {
             );
         }
 
-        fill_interactive_hitboxes(p, IslandMode::Expanded, &mut self.hitbox_scratch);
+        fill_expanded_media_hitboxes(p, input.media.sessions.len(), &mut self.hitbox_scratch);
         let count = self.hitbox_scratch.len();
         for idx in 0..count {
             let hb = self.hitbox_scratch[idx];
@@ -146,6 +147,68 @@ impl IslandRenderer {
                         hovered || is_scrubbing,
                         is_scrubbing,
                     );
+                }
+                continue;
+            }
+            if let UiAction::SelectMediaSession(sess_idx) = hb.action {
+                if let Some(sess) = input.media.sessions.get(sess_idx) {
+                    let chip = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: hb.rect.left,
+                            top: hb.rect.top,
+                            right: hb.rect.right,
+                            bottom: hb.rect.bottom,
+                        },
+                        radiusX: 13.0,
+                        radiusY: 13.0,
+                    };
+                    let fill = if sess.is_active {
+                        &self.brushes.accent_soft
+                    } else if hovered {
+                        &self.brushes.surface_hover
+                    } else {
+                        &self.brushes.surface_card
+                    };
+                    let border = if sess.is_active {
+                        &accent
+                    } else {
+                        &self.brushes.card_border
+                    };
+                    let dot_brush = if sess.is_playing {
+                        &self.brushes.power_ok
+                    } else if sess.is_active {
+                        &accent
+                    } else {
+                        &text_secondary
+                    };
+                    let dot_cy = (hb.rect.top + hb.rect.bottom) * 0.5;
+                    let dot = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: hb.rect.left + 8.0,
+                            top: dot_cy - 2.6,
+                            right: hb.rect.left + 13.2,
+                            bottom: dot_cy + 2.6,
+                        },
+                        radiusX: 2.6,
+                        radiusY: 2.6,
+                    };
+                    unsafe {
+                        canvas.ctx.FillRoundedRectangle(&chip, fill);
+                        canvas.ctx.DrawRoundedRectangle(&chip, border, 0.9, None);
+                        canvas.ctx.FillRoundedRectangle(&dot, dot_brush);
+                        self.draw_text(
+                            canvas,
+                            &sess.source_app,
+                            TextFormatSlot::SmallLeft,
+                            &text_primary,
+                            UiRectDip {
+                                left: hb.rect.left + 18.0,
+                                top: hb.rect.top,
+                                right: hb.rect.right - 7.0,
+                                bottom: hb.rect.bottom,
+                            },
+                        );
+                    }
                 }
                 continue;
             }

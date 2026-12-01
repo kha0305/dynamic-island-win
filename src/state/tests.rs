@@ -65,11 +65,18 @@ fn animator_stops_after_reaching_target() {
 fn settings_hitboxes_stay_inside_pill_and_do_not_overlap() {
     let mut anim = IslandAnimator::new(IslandMode::Settings);
     let pill = anim.current_pill();
-    let mut hitboxes = Vec::with_capacity(17);
+    let mut hitboxes = Vec::with_capacity(24);
     fill_interactive_hitboxes(pill, IslandMode::Settings, &mut hitboxes);
-    assert_eq!(hitboxes.len(), 17);
+    assert_eq!(hitboxes.len(), 24);
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::CheckUpdate));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::OpenAudioDevices));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleMediaSwitchMode));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ChooseThemeImage));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ClearThemeImage));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeBg));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeAccent));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeBlur));
+    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeDarkOverlay));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleHudDevice));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiMonitor));
     assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiHooks));
@@ -213,42 +220,95 @@ fn center_window_on_primary_and_negative_secondary_monitors() {
 fn effective_mode_respects_fullscreen_visibility_and_auto_hide() {
     let cfg = AppConfig::default();
     assert_eq!(
-        effective_mode(IslandMode::Slim, cfg, false, false, false),
+        effective_mode(IslandMode::Slim, &cfg, false, false, false),
         IslandMode::Slim
     );
     assert_eq!(
-        effective_mode(IslandMode::Expanded, cfg, true, true, true),
+        effective_mode(IslandMode::Expanded, &cfg, true, true, true),
         IslandMode::Hidden
     );
 
     let mut auto_idle = cfg;
     auto_idle.auto_hide_when_idle = true;
     assert_eq!(
-        effective_mode(IslandMode::Slim, auto_idle, false, false, false),
+        effective_mode(IslandMode::Slim, &auto_idle, false, false, false),
         IslandMode::Hidden
     );
     // Khi có HUD dù đang Tự ẩn khi rảnh, viên thuốc vẫn bung gọn lên Compact.
     assert_eq!(
-        effective_mode(IslandMode::Slim, auto_idle, false, false, true),
+        effective_mode(IslandMode::Slim, &auto_idle, false, false, true),
         IslandMode::Compact
     );
     // Nhưng không nhảy đè nếu đang ở Expanded, Settings hoặc AudioDevices.
     assert_eq!(
-        effective_mode(IslandMode::Expanded, auto_idle, false, true, true),
+        effective_mode(IslandMode::Expanded, &auto_idle, false, true, true),
         IslandMode::Expanded
     );
     assert_eq!(
-        effective_mode(IslandMode::Settings, auto_idle, false, false, true),
+        effective_mode(IslandMode::Settings, &auto_idle, false, false, true),
         IslandMode::Settings
     );
     assert_eq!(
-        effective_mode(IslandMode::AudioDevices, auto_idle, false, false, true),
+        effective_mode(IslandMode::AudioDevices, &auto_idle, false, false, true),
         IslandMode::AudioDevices
     );
     assert_eq!(
-        effective_mode(IslandMode::Notice, auto_idle, false, false, true),
+        effective_mode(IslandMode::Notice, &auto_idle, false, false, true),
         IslandMode::Notice
     );
+    assert_eq!(
+        effective_mode(IslandMode::AppNotification, &auto_idle, false, false, false),
+        IslandMode::AppNotification
+    );
+    assert_eq!(
+        effective_mode(IslandMode::AppNotification, &auto_idle, true, false, false),
+        IslandMode::Hidden
+    );
+}
+
+#[test]
+fn app_notification_and_multi_session_expanded_hitboxes_are_valid() {
+    let notif_pill = IslandAnimator::new(IslandMode::AppNotification).current_pill();
+    let mut n_boxes = Vec::new();
+    fill_app_notification_hitboxes(notif_pill, true, &mut n_boxes);
+    assert_eq!(n_boxes.len(), 3);
+    assert!(n_boxes.iter().any(|hb| hb.action == UiAction::AppNotifNext));
+    assert!(n_boxes.iter().any(|hb| hb.action == UiAction::AppNotifDismiss));
+    assert!(n_boxes.iter().any(|hb| hb.action == UiAction::AppNotifOpen));
+    for (i, a) in n_boxes.iter().enumerate() {
+        assert!(a.rect.left >= notif_pill.left && a.rect.right <= notif_pill.left + notif_pill.width);
+        assert!(a.rect.top >= notif_pill.top && a.rect.bottom <= notif_pill.top + notif_pill.height);
+        for b in n_boxes.iter().skip(i + 1) {
+            let overlap_x = a.rect.left < b.rect.right && a.rect.right > b.rect.left;
+            let overlap_y = a.rect.top < b.rect.bottom && a.rect.bottom > b.rect.top;
+            assert!(!(overlap_x && overlap_y));
+        }
+    }
+
+    let mut exp_anim = IslandAnimator::new(IslandMode::Slim);
+    exp_anim.set_target_mode_with_counts(IslandMode::Expanded, 0, 3);
+    assert!((exp_anim.height.target - 194.0).abs() < 0.1);
+    let exp_pill = PillRectDip {
+        left: 308.0,
+        top: TOP_MARGIN_DIP,
+        width: 424.0,
+        height: 194.0,
+        corner_radius: 28.0,
+    };
+    let mut m_boxes = Vec::new();
+    fill_expanded_media_hitboxes(exp_pill, 3, &mut m_boxes);
+    assert_eq!(m_boxes.len(), 9);
+    assert!(m_boxes.iter().any(|hb| hb.action == UiAction::SelectMediaSession(0)));
+    assert!(m_boxes.iter().any(|hb| hb.action == UiAction::SelectMediaSession(2)));
+    for (i, a) in m_boxes.iter().enumerate() {
+        assert!(a.rect.left >= exp_pill.left && a.rect.right <= exp_pill.left + exp_pill.width);
+        assert!(a.rect.top >= exp_pill.top && a.rect.bottom <= exp_pill.top + exp_pill.height);
+        for b in m_boxes.iter().skip(i + 1) {
+            let overlap_x = a.rect.left < b.rect.right && a.rect.right > b.rect.left;
+            let overlap_y = a.rect.top < b.rect.bottom && a.rect.bottom > b.rect.top;
+            assert!(!(overlap_x && overlap_y));
+        }
+    }
 }
 
 #[test]

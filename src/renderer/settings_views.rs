@@ -2,7 +2,7 @@ use super::*;
 
 impl IslandRenderer {
     pub(super) unsafe fn draw_settings(&mut self, canvas: DrawCanvas<'_>, input: &RenderFrameInput<'_>) {
-        let p = virtual_pill_anchored(input.pill, 424.0, 436.0, false);
+        let p = virtual_pill_anchored(input.pill, 424.0, 650.0, false);
         let text_primary = self.brushes.text_primary.clone();
         let text_secondary = self.brushes.text_secondary.clone();
         let sys_accent = self.brushes.sys_accent.clone();
@@ -27,7 +27,7 @@ impl IslandRenderer {
         let sec_tops = settings_section_tops(p);
         for (sec_top, title) in sec_tops
             .into_iter()
-            .zip(["Hiển thị", "HUD & Âm thanh", "Hệ thống"])
+            .zip(["Hiển thị", "HUD & Âm thanh", "Theme ảnh nền", "Hệ thống"])
         {
             unsafe {
                 self.draw_text(
@@ -186,6 +186,218 @@ impl IslandRenderer {
                         },
                     );
                 },
+                UiAction::ToggleMediaSwitchMode => {
+                    let mode_label = match input.config.media_switch_mode {
+                        MediaSwitchMode::AutoFollow => "Tự động",
+                        MediaSwitchMode::Manual => "Thủ công",
+                    };
+                    let mode_brush = match input.config.media_switch_mode {
+                        MediaSwitchMode::AutoFollow => &sys_accent,
+                        MediaSwitchMode::Manual => &text_secondary,
+                    };
+                    unsafe {
+                        self.draw_text(
+                            canvas,
+                            "Chuyển nhạc",
+                            TextFormatSlot::Button,
+                            &text_primary,
+                            UiRectDip {
+                                left: hb.rect.left + 10.0,
+                                top: hb.rect.top,
+                                right: hb.rect.right - 66.0,
+                                bottom: hb.rect.bottom,
+                            },
+                        );
+                        self.draw_text(
+                            canvas,
+                            mode_label,
+                            TextFormatSlot::SmallRight,
+                            mode_brush,
+                            UiRectDip {
+                                left: hb.rect.right - 68.0,
+                                top: hb.rect.top,
+                                right: hb.rect.right - 10.0,
+                                bottom: hb.rect.bottom,
+                            },
+                        );
+                    }
+                }
+                UiAction::ChooseThemeImage => {
+                    let preview_rect = D2D_RECT_F {
+                        left: hb.rect.left + 8.0,
+                        top: hb.rect.top + 6.0,
+                        right: hb.rect.left + 38.0,
+                        bottom: hb.rect.top + 36.0,
+                    };
+                    let preview_round = D2D1_ROUNDED_RECT {
+                        rect: preview_rect,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
+                    let has_theme = self.custom_theme_preview_brush.is_some();
+                    if let Some(prev_brush) = &self.custom_theme_preview_brush
+                        && let Some(crop) = compute_center_crop_rect(self.custom_theme_preview_size_px)
+                    {
+                        let mat = bitmap_rect_transform(
+                            crop.left,
+                            crop.top,
+                            crop.right,
+                            crop.bottom,
+                            preview_rect,
+                        );
+                        unsafe {
+                            prev_brush.SetTransform(&mat);
+                            prev_brush.SetOpacity(1.0);
+                            canvas.ctx.FillRoundedRectangle(&preview_round, prev_brush);
+                            canvas.ctx.DrawRoundedRectangle(
+                                &preview_round,
+                                &self.brushes.accent,
+                                1.0,
+                                None,
+                            );
+                        }
+                    } else {
+                        let inner_dot = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: preview_rect.left + 9.0,
+                                top: preview_rect.top + 9.0,
+                                right: preview_rect.right - 9.0,
+                                bottom: preview_rect.bottom - 9.0,
+                            },
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        };
+                        unsafe {
+                            canvas
+                                .ctx
+                                .FillRoundedRectangle(&preview_round, &self.brushes.switch_off);
+                            canvas.ctx.DrawRoundedRectangle(
+                                &preview_round,
+                                &self.brushes.card_border,
+                                0.85,
+                                None,
+                            );
+                            canvas
+                                .ctx
+                                .FillRoundedRectangle(&inner_dot, &self.brushes.sys_accent_soft);
+                        }
+                    }
+                    let accent_brush = self.brushes.accent.clone();
+                    let (sub_label, right_label, right_brush) = if has_theme {
+                        ("Đang dùng ảnh nền riêng", "Đổi ảnh", accent_brush)
+                    } else {
+                        ("Mặc định hệ thống", "Chọn ảnh", sys_accent.clone())
+                    };
+                    unsafe {
+                        self.draw_text(
+                            canvas,
+                            "Theme ảnh nền",
+                            TextFormatSlot::Button,
+                            &text_primary,
+                            UiRectDip {
+                                left: hb.rect.left + 46.0,
+                                top: hb.rect.top + 4.0,
+                                right: hb.rect.right - 68.0,
+                                bottom: hb.rect.top + 22.0,
+                            },
+                        );
+                        self.draw_text(
+                            canvas,
+                            sub_label,
+                            TextFormatSlot::CompactSub,
+                            &text_secondary,
+                            UiRectDip {
+                                left: hb.rect.left + 46.0,
+                                top: hb.rect.top + 21.0,
+                                right: hb.rect.right - 68.0,
+                                bottom: hb.rect.bottom - 3.0,
+                            },
+                        );
+                        self.draw_text(
+                            canvas,
+                            right_label,
+                            TextFormatSlot::SmallRight,
+                            &right_brush,
+                            UiRectDip {
+                                left: hb.rect.right - 68.0,
+                                top: hb.rect.top,
+                                right: hb.rect.right - 10.0,
+                                bottom: hb.rect.bottom,
+                            },
+                        );
+                    }
+                }
+                UiAction::ClearThemeImage => {
+                    let has_theme = self.custom_theme_preview_brush.is_some();
+                    let label_brush = if has_theme {
+                        self.brushes.danger_border.clone()
+                    } else {
+                        text_secondary.clone()
+                    };
+                    unsafe {
+                        self.draw_text(
+                            canvas,
+                            "Xóa",
+                            TextFormatSlot::ButtonCenter,
+                            &label_brush,
+                            hb.rect,
+                        );
+                    }
+                }
+                UiAction::ToggleThemeBg => unsafe {
+                    self.draw_toggle_tile(
+                        canvas,
+                        hb.rect,
+                        "Dùng ảnh làm nền island",
+                        input.config.theme_bg_enabled,
+                        &text_primary,
+                        &sys_accent,
+                    );
+                },
+                UiAction::ToggleThemeAccent => unsafe {
+                    self.draw_toggle_tile(
+                        canvas,
+                        hb.rect,
+                        "Lấy màu nhấn từ ảnh",
+                        input.config.theme_accent_enabled,
+                        &text_primary,
+                        &sys_accent,
+                    );
+                },
+                UiAction::SeekThemeBlur => {
+                    let val_label = format!("{}px", input.config.theme_blur_px.min(28));
+                    let ratio = (input.config.theme_blur_px.min(28) as f32) / 28.0;
+                    unsafe {
+                        self.draw_settings_slider_row(
+                            canvas,
+                            hb.rect,
+                            "Độ mờ nền",
+                            &val_label,
+                            ratio,
+                            hovered,
+                            &text_primary,
+                            &text_secondary,
+                            &sys_accent,
+                        );
+                    }
+                }
+                UiAction::SeekThemeDarkOverlay => {
+                    let val_label = format!("{}%", input.config.theme_dark_overlay_pct.min(100));
+                    let ratio = (input.config.theme_dark_overlay_pct.min(100) as f32) / 100.0;
+                    unsafe {
+                        self.draw_settings_slider_row(
+                            canvas,
+                            hb.rect,
+                            "Lớp phủ tối",
+                            &val_label,
+                            ratio,
+                            hovered,
+                            &text_primary,
+                            &text_secondary,
+                            &sys_accent,
+                        );
+                    }
+                }
                 UiAction::ToggleAutoHideIdle => unsafe {
                     self.draw_toggle_tile(
                         canvas,
@@ -701,6 +913,85 @@ impl IslandRenderer {
         };
         unsafe {
             canvas.ctx.FillRoundedRectangle(&knob, &self.brushes.knob);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn draw_settings_slider_row(
+        &mut self,
+        canvas: DrawCanvas<'_>,
+        rect: UiRectDip,
+        label: &str,
+        value_label: &str,
+        ratio: f32,
+        hovered: bool,
+        text_brush: &ID2D1SolidColorBrush,
+        value_brush: &ID2D1SolidColorBrush,
+        fill_brush: &ID2D1SolidColorBrush,
+    ) {
+        let track = settings_slider_track_rect(rect);
+        let label_rect = UiRectDip {
+            left: rect.left + 10.0,
+            top: rect.top,
+            right: (track.left - 8.0).max(rect.left + 80.0),
+            bottom: rect.bottom,
+        };
+        let value_rect = UiRectDip {
+            left: (track.right + 6.0).min(rect.right - 10.0),
+            top: rect.top,
+            right: rect.right - 10.0,
+            bottom: rect.bottom,
+        };
+        unsafe {
+            self.draw_text(canvas, label, TextFormatSlot::Button, text_brush, label_rect);
+            self.draw_text(canvas, value_label, TextFormatSlot::SmallRight, value_brush, value_rect);
+        }
+
+        let clamped = ratio.clamp(0.0, 1.0);
+        let track_bg = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: track.left,
+                top: track.top,
+                right: track.right,
+                bottom: track.bottom,
+            },
+            radiusX: track.height() * 0.5,
+            radiusY: track.height() * 0.5,
+        };
+        unsafe {
+            canvas.ctx.FillRoundedRectangle(&track_bg, &self.brushes.switch_off);
+        }
+        let fill_w = track.width() * clamped;
+        if fill_w > 0.8 {
+            let fill_rect = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: track.left,
+                    top: track.top,
+                    right: (track.left + fill_w).min(track.right),
+                    bottom: track.bottom,
+                },
+                radiusX: track.height() * 0.5,
+                radiusY: track.height() * 0.5,
+            };
+            unsafe {
+                canvas.ctx.FillRoundedRectangle(&fill_rect, fill_brush);
+            }
+        }
+        let knob_r = if hovered { 6.2 } else { 5.4 };
+        let knob_cx = track.left + fill_w;
+        let knob_cy = track.top + track.height() * 0.5;
+        let knob = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: knob_cx - knob_r,
+                top: knob_cy - knob_r,
+                right: knob_cx + knob_r,
+                bottom: knob_cy + knob_r,
+            },
+            radiusX: knob_r,
+            radiusY: knob_r,
+        };
+        unsafe {
+            canvas.ctx.FillRoundedRectangle(&knob, fill_brush);
         }
     }
 

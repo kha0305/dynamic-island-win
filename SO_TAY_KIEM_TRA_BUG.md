@@ -23,7 +23,7 @@
 ### C. Đối Chiếu Chuẩn Dự Án & Giao Diện
 - [x] **Không Emoji:** Đã kiểm tra toàn bộ mã nguồn Rust, giao diện, menu Tray, tài liệu không chứa ký tự emoji.
 - [x] **Tiếng Việt chuẩn xác & UTF-8:** Mọi chuỗi hiển thị trên Island và menu System Tray dùng tiếng Việt có dấu chuẩn xác, hiển thị qua DirectWrite với cắt ellipsis tự động.
-- [x] **Kiểm chứng thực tế:** Đã vượt qua `cargo clippy --locked --all-targets -- -D warnings`, **53/53** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`) tests `cargo test --locked`, `cargo build --release --locked` (`win-dynamic-island.exe` `1,123,328 bytes`, `WinDynamicIsland-Setup.exe` `1,610,240 bytes`, `WinDynamicIsland-win64.zip` `573,958 bytes`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`, `NV_MODULES=0`, `PROCESS_IL=0x2000`, `EMOJI_HITS=0`).
+- [x] **Kiểm chứng thực tế:** Đã vượt qua `cargo clippy --locked --all-targets -- -D warnings`, **58/58** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`) tests `cargo test --locked`, `cargo build --release --locked` (`win-dynamic-island.exe` `1,217,536 bytes`, `WinDynamicIsland-Setup.exe` `1,704,448 bytes`, `WinDynamicIsland-win64.zip` `618,197 bytes`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`, `EMOJI_HITS=0`).
 
 ---
 
@@ -190,3 +190,11 @@
 - **Nguyên nhân gốc rễ:** `Antigravity IDE.exe` sinh tiến trình language-server `agy.exe --hub` ở thư mục `.gemini\bin\agy.exe`; hàm `collect_ancestor_pids_from_entries` trong `src/anti.rs` gom mọi tiến trình tên `agy.exe` rồi lần ngược cây cha của nó, nên đưa luôn PID của `Antigravity IDE.exe` vào danh sách đích của `AntiSource::AgyCli`.
 - **Cách sửa:** Trong `collect_ancestor_pids_from_entries` tại [src/anti.rs](src/anti.rs), loại bỏ toàn bộ chuỗi nếu gặp tiến trình cha thuộc một `AntiSource` khác (`owned_by_other_anti`); đồng thời lọc bỏ các `HWND` thuộc `AntiIde`/`AntiApp` trong `find_anti_window_proc` tại [src/watcher.rs](src/watcher.rs) khi tìm cửa sổ `AgyCli`.
 - **Cách phòng tránh:** Khi lần ngược cây tiến trình cha từ một tên `.exe` dùng chung (`agy.exe`), luôn kiểm tra xem tiến trình cha có thuộc sản phẩm Anti khác hay không trước khi gom PID vào danh sách cửa sổ đích.
+
+### Lỗi #025: Bỏ sót thông báo Windows trong WAL chưa checkpoint hoặc khi `Order` co lại (`v0.3.6`)
+- **Hiện tượng lỗi:** Người dùng bật ứng dụng `v0.3.6` nhưng thông báo Windows không tự bung lên Dynamic Island (lưu ý: các ứng dụng tự vẽ cửa sổ popup riêng không đi qua Windows Toast API như `Zalo Desktop` cũng không ghi vào `wpndatabase.db`).
+- **Nguyên nhân gốc rễ:**
+  - `src/notifications.rs` theo dõi cột `n.[Order] > ?1` thay vì `n.Id > ?1`; khi Action Center xóa thông báo cũ, giá trị `[Order]` mới có thể nhỏ hơn ngưỡng cũ nên truy vấn bỏ sót.
+  - Hàm `TempWpnCopy::create_from` sao chép cả `-shm` đang hoạt động và mở `wpn_snapshot_tmp.db` với `SQLITE_OPEN_READONLY`, dễ bỏ qua frame mới nằm trong `wpndatabase.db-wal` chưa checkpoint; đồng thời `notification_worker_loop` không đặt lại `ReadDirectoryChangesW` trước khi ngủ/đọc nên dễ lọt sự kiện commit WAL nối tiếp.
+- **Cách sửa:** Trong [src/notifications.rs](src/notifications.rs), chuyển con trỏ sang `n.Id > ?1` (`LOWER(n.Type) = 'toast'`), dùng tệp bản sao tạm riêng theo `PID`/`SNAPSHOT_SEQ` chỉ copy `db` + `-wal` (xóa `-shm` cũ) và mở bằng `SQLITE_OPEN_READWRITE` để `winsqlite3.dll` phục hồi WAL sạch sẽ, đặt lại `watcher.arm()` ngay trước khi đọc (kèm thử lại 1 nhịp sau `120 ms` nếu `rows` trống), mở rộng `query_known_apps` lấy thêm `app:desktop` có `s:toast = 1`, và thêm unit test `wal_snapshot_tracks_monotonic_id_when_order_shrinks`.
+- **Cách phòng tránh:** Không dùng cột có thể đặt lại thứ tự (`[Order]`) làm con trỏ nối tiếp; khi đọc bản sao snapshot SQLite WAL luôn loại bỏ `-shm` cũ và cho phép phục hồi WAL trên bản sao cô lập, đồng thời tái kích hoạt `ReadDirectoryChangesW` trước nhịp xử lý để tránh hụt sự kiện.

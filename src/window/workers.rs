@@ -12,6 +12,7 @@ impl WindowController {
         let was_has_session = self.media_state.has_session;
         let same_track = update.display.has_session
             && was_has_session
+            && update.display.active_session_id == self.media_state.active_session_id
             && update.display.title == self.media_state.title
             && update.display.artist == self.media_state.artist;
         let track_changed = update.display.has_session && !same_track;
@@ -30,7 +31,8 @@ impl WindowController {
             self.dragging_timeline = false;
             self.timeline_drag_ratio = None;
         }
-        self.renderer.update_artwork(update.artwork);
+        self.renderer
+            .update_artwork(update.artwork, self.config.theme_accent_enabled);
 
         if self.media_state.has_session {
             if track_changed
@@ -886,6 +888,259 @@ impl WindowController {
             }
             self.hovered_action = None;
         }
+        self.apply_target_and_render();
+    }
+
+    pub(super) fn select_media_session_at(&mut self, index: usize) {
+        let Some(target_id) = self.media_state.sessions.get(index).map(|s| s.id) else {
+            return;
+        };
+        for sess in &mut self.media_state.sessions {
+            sess.is_active = sess.id == target_id;
+        }
+        self.media_state.active_session_id = target_id;
+        if let Some(worker) = &self.media_worker {
+            worker.send_command(MediaCommand::SelectSession(target_id));
+        }
+        if !self.animator.is_animating() {
+            self.render_current_frame();
+        }
+    }
+
+    pub(super) fn apply_picked_theme_path(&mut self, picked: Option<PathBuf>) {
+        let Some(src_path) = picked else {
+            return;
+        };
+        if let Some(assets) = install_custom_theme_from_path(&src_path) {
+            self.config.custom_theme_file = Some(assets.file_name.clone());
+            self.renderer.set_custom_theme(
+                Some(&assets),
+                self.config.theme_blur_px,
+                self.config.theme_accent_enabled,
+            );
+            save_config(&self.config);
+            if !self.animator.is_animating() {
+                self.render_current_frame();
+            }
+        }
+    }
+
+    pub(super) fn schedule_app_notif_expire(&self) {
+        unsafe {
+            let _ = SetTimer(
+                Some(self.hwnd),
+                TIMER_APP_NOTIF_EXPIRE_ID,
+                APP_NOTIF_DISPLAY_MS,
+                None,
+            );
+        }
+    }
+
+    pub(super) fn cancel_app_notif_expire(&self) {
+        let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_APP_NOTIF_EXPIRE_ID) };
+    }
+
+    pub(super) fn handle_notification_worker_event(&mut self) {
+        let Some(worker) = &self.notification_worker else {
+            return;
+        };
+        let events = worker.drain_events();
+        let mut incoming = Vec::new();
+        for ev in events {
+            match ev {
+                NotificationWorkerEvent::KnownApps(apps) => {
+                    for app in apps {
+                        self.register_known_notify_app(app);
+                    }
+                }
+                NotificationWorkerEvent::NewBatch(batch) => {
+                    for item in batch {
+                        self.register_known_notify_app(KnownNotifyApp {
+                            aumid: item.aumid.clone(),
+                            display_name: item.app_name.clone(),
+                        });
+                        if self.config.notifications_enabled
+                            && is_app_notification_allowed(
+                                &item.aumid,
+                                &self.config.disabled_notify_apps,
+                            )
+                        {
+                            self.renderer
+                                .cache_notification_icon(&item.aumid, item.icon.as_ref());
+                            incoming.push(AppNotificationItem {
+                                db_id: item.db_id,
+                                aumid: item.aumid,
+                                app_name: item.app_name,
+                                title: item.title,
+                                body: item.body,
+                                accent_rgb: item.accent_rgb,
+                                arrival_ticks: item.arrival_ticks,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if !incoming.is_empty() {
+            self.push_app_notifications(incoming);
+        }
+    }
+
+    fn register_known_notify_app(&mut self, app: KnownNotifyApp) {
+        if let Some(existing) = self
+            .known_notify_apps
+            .iter_mut()
+            .find(|a| a.aumid.eq_ignore_ascii_case(&app.aumid))
+        {
+            if !app.display_name.is_empty() {
+                existing.display_name = app.display_name;
+            }
+            return;
+        }
+        if self.known_notify_apps.len() < 32 {
+            self.known_notify_apps.push(app);
+        }
+    }
+
+    pub(super) fn push_app_notifications(&mut self, items: Vec<AppNotificationItem>) {
+        if items.is_empty() || !self.config.notifications_enabled {
+            return;
+        }
+        for item in items {
+            if !is_app_notification_allowed(&item.aumid, &self.config.disabled_notify_apps) {
+                continue;
+            }
+            self.app_notif_queue.push_front(item);
+        }
+        while self.app_notif_queue.len() > MAX_APP_NOTIF_QUEUE {
+            let _ = self.app_notif_queue.pop_back();
+        }
+        if self.app_notif_queue.is_empty() || !self.config.visible || self.fullscreen_active {
+            return;
+        }
+        if matches!(
+            self.requested_mode,
+            IslandMode::Settings
+                | IslandMode::AudioDevices
+                | IslandMode::AntiExpanded
+                | IslandMode::Notice
+        ) {
+            return;
+        }
+
+        if self.requested_mode != IslandMode::AppNotification {
+            self.app_notif_return_mode = self.requested_mode;
+        }
+        self.clear_hud_state_quiet();
+        self.cancel_compact_to_notch();
+        self.cancel_auto_collapse();
+        self.app_notif_index = 0;
+        self.hovered_action = None;
+        self.requested_mode = IslandMode::AppNotification;
+        if !self.mouse_tracked {
+            self.schedule_app_notif_expire();
+        }
+        self.apply_target_and_render();
+    }
+
+    pub(super) fn handle_app_notif_expire_timer(&mut self) {
+        self.cancel_app_notif_expire();
+        if self.mouse_tracked || self.requested_mode != IslandMode::AppNotification {
+            return;
+        }
+        self.exit_app_notification_mode(true);
+    }
+
+    pub(super) fn open_current_app_notification(&mut self) {
+        let Some(item) = self.app_notif_queue.get(self.app_notif_index).cloned() else {
+            self.exit_app_notification_mode(true);
+            return;
+        };
+        activate_notification_app(&item.aumid);
+        self.dismiss_current_app_notification();
+    }
+
+    pub(super) fn advance_app_notification(&mut self) {
+        if self.app_notif_queue.len() <= 1 {
+            return;
+        }
+        self.app_notif_index = (self.app_notif_index + 1) % self.app_notif_queue.len();
+        if !self.mouse_tracked {
+            self.schedule_app_notif_expire();
+        }
+        self.render_current_frame();
+    }
+
+    pub(super) fn dismiss_current_app_notification(&mut self) {
+        if !self.app_notif_queue.is_empty() {
+            let idx = self.app_notif_index.min(self.app_notif_queue.len() - 1);
+            let _ = self.app_notif_queue.remove(idx);
+        }
+        if self.app_notif_queue.is_empty() {
+            self.exit_app_notification_mode(true);
+            return;
+        }
+        if self.app_notif_index >= self.app_notif_queue.len() {
+            self.app_notif_index = 0;
+        }
+        self.hovered_action = None;
+        if !self.mouse_tracked {
+            self.schedule_app_notif_expire();
+        }
+        self.render_current_frame();
+    }
+
+    fn exit_app_notification_mode(&mut self, clear_queue: bool) {
+        self.cancel_app_notif_expire();
+        if clear_queue {
+            self.app_notif_queue.clear();
+            self.app_notif_index = 0;
+        }
+        self.hovered_action = None;
+        let next = self.normalized_subview_return_mode(self.app_notif_return_mode);
+        self.apply_return_mode(next);
+        self.apply_target_and_render();
+    }
+
+    pub(super) fn toggle_notifications_global(&mut self) {
+        self.config.notifications_enabled = !self.config.notifications_enabled;
+        if !self.config.notifications_enabled {
+            self.clear_app_notifications_quiet();
+            if self.requested_mode == IslandMode::AppNotification {
+                let next = self.normalized_subview_return_mode(self.app_notif_return_mode);
+                self.apply_return_mode(next);
+            }
+        }
+        save_config(&self.config);
+        self.apply_target_and_render();
+    }
+
+    pub(super) fn toggle_notify_app_at(&mut self, index: usize) {
+        let Some(app) = self.known_notify_apps.get(index).cloned() else {
+            return;
+        };
+        if let Some(pos) = self
+            .config
+            .disabled_notify_apps
+            .iter()
+            .position(|d| d.eq_ignore_ascii_case(&app.aumid))
+        {
+            self.config.disabled_notify_apps.remove(pos);
+        } else {
+            self.config.disabled_notify_apps.push(app.aumid.clone());
+            self.app_notif_queue
+                .retain(|item| !item.aumid.eq_ignore_ascii_case(&app.aumid));
+            if self.requested_mode == IslandMode::AppNotification && self.app_notif_queue.is_empty()
+            {
+                let next = self.normalized_subview_return_mode(self.app_notif_return_mode);
+                self.apply_return_mode(next);
+            } else if !self.app_notif_queue.is_empty()
+                && self.app_notif_index >= self.app_notif_queue.len()
+            {
+                self.app_notif_index = 0;
+            }
+        }
+        save_config(&self.config);
         self.apply_target_and_render();
     }
 }

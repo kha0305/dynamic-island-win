@@ -3,6 +3,7 @@ mod compositor;
 mod expanded_view;
 mod hud_views;
 mod media_views;
+mod notification_view;
 mod settings_views;
 mod shelf_view;
 #[cfg(test)]
@@ -14,8 +15,8 @@ use compositor::{
 };
 use theme::{
     BrushPalette, IconGeometries, bitmap_rect_transform, boost_accent_for_readability,
-    build_ambient_aura_bgra, compute_center_crop_rect, create_ambient_glow_brush, create_brushes,
-    create_icon_geometries, extract_vibrant_accent_rgb,
+    build_ambient_aura_bgra, compute_center_crop_rect, compute_cover_crop_rect,
+    create_ambient_glow_brush, create_brushes, create_icon_geometries, extract_vibrant_accent_rgb,
 };
 
 use std::mem::ManuallyDrop;
@@ -58,14 +59,15 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::hud::{AudioOutputDevice, VolumeSnapshot};
 use crate::media::{ArtworkUpdate, DecodedArtwork};
 use crate::state::{
-    AppConfig, AudioOutputKind, DeviceHudCategory, HudContent, IslandMode, IslandNoticeView,
-    MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS, MediaDisplayState, NoticeKind,
-    PillRectDip, UiAction, UiHitbox, UiRectDip, audio_devices_height_for_count,
-    compute_surface_size_px, current_windows_filetime_ticks, fill_anti_expanded_hitboxes,
-    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_interactive_hitboxes,
-    fill_notice_hitboxes, fill_volume_hud_hitboxes, format_duration_ticks, left_anti_pill_rect,
-    settings_section_tops, shelf_pill_rect, target_dimensions_for_mode,
-    target_dimensions_for_state,
+    AppConfig, AppNotificationItem, AudioOutputKind, DeviceHudCategory, HudContent, IslandMode,
+    IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS, MediaDisplayState,
+    MediaSwitchMode, NoticeKind, PillRectDip, UiAction, UiHitbox, UiRectDip,
+    audio_devices_height_for_count, compute_surface_size_px, current_windows_filetime_ticks,
+    expanded_height_for_sessions, fill_anti_expanded_hitboxes, fill_app_notification_hitboxes,
+    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_expanded_media_hitboxes,
+    fill_interactive_hitboxes, fill_notice_hitboxes, fill_volume_hud_hitboxes,
+    format_duration_ticks, left_anti_pill_rect, settings_section_tops, settings_slider_track_rect,
+    shelf_pill_rect, target_dimensions_for_mode, target_dimensions_for_view,
 };
 use crate::tray::to_wide_null;
 use crate::updater::APP_VERSION;
@@ -84,7 +86,7 @@ pub struct RenderFrameInput<'a> {
     pub mode: IslandMode,
     pub pill_opacity: f32,
     pub content_alpha: f32,
-    pub config: AppConfig,
+    pub config: &'a AppConfig,
     pub media: &'a MediaDisplayState,
     pub active_hud: Option<HudContent>,
     pub volume_scrub_ratio: Option<f32>,
@@ -104,6 +106,9 @@ pub struct RenderFrameInput<'a> {
     pub anti_secondary: Option<&'a crate::anti::AntiProgressSnapshot>,
     pub anti_hooks_installed: bool,
     pub anti_spinner_phase: f32,
+    pub app_notification: Option<&'a AppNotificationItem>,
+    pub app_notif_index: usize,
+    pub app_notif_total: usize,
     pub shelf: ShelfRenderInput<'a>,
 }
 
@@ -201,6 +206,13 @@ impl<'a> DrawCanvas<'a> {
     }
 }
 
+struct CachedNotifIcon {
+    aumid: String,
+    _bitmap: ID2D1Bitmap1,
+    brush: ID2D1BitmapBrush,
+    size_px: (u32, u32),
+}
+
 pub struct IslandRenderer {
     _d3d_device: ID3D11Device,
     d2d_factory: ID2D1Factory1,
@@ -213,6 +225,18 @@ pub struct IslandRenderer {
     artwork_aura_bitmap: Option<ID2D1Bitmap1>,
     artwork_aura_brush: Option<ID2D1BitmapBrush>,
     artwork_size_px: (u32, u32),
+    custom_theme_bitmap: Option<ID2D1Bitmap1>,
+    custom_theme_brush: Option<ID2D1BitmapBrush>,
+    custom_theme_size_px: (u32, u32),
+    custom_theme_base_bg: Option<DecodedArtwork>,
+    last_theme_blur_px: u8,
+    custom_theme_preview_bitmap: Option<ID2D1Bitmap1>,
+    custom_theme_preview_brush: Option<ID2D1BitmapBrush>,
+    custom_theme_preview_size_px: (u32, u32),
+    custom_theme_accent: Option<[f32; 3]>,
+    last_media_accent: [f32; 3],
+    last_media_glow: f32,
+    notif_icons: Vec<CachedNotifIcon>,
     ambient_glow_brush: ID2D1RadialGradientBrush,
     clip_layer: ID2D1Layer,
     brushes: BrushPalette,
@@ -280,6 +304,18 @@ impl IslandRenderer {
             artwork_aura_bitmap: None,
             artwork_aura_brush: None,
             artwork_size_px: (0, 0),
+            custom_theme_bitmap: None,
+            custom_theme_brush: None,
+            custom_theme_size_px: (0, 0),
+            custom_theme_base_bg: None,
+            last_theme_blur_px: 14,
+            custom_theme_preview_bitmap: None,
+            custom_theme_preview_brush: None,
+            custom_theme_preview_size_px: (0, 0),
+            custom_theme_accent: None,
+            last_media_accent: [0.38, 0.85, 1.0],
+            last_media_glow: 0.14,
+            notif_icons: Vec::with_capacity(16),
             ambient_glow_brush,
             clip_layer,
             brushes,
@@ -317,7 +353,7 @@ impl IslandRenderer {
         &self.adapter_name
     }
 
-    pub fn update_artwork(&mut self, update: ArtworkUpdate) {
+    pub fn update_artwork(&mut self, update: ArtworkUpdate, theme_accent_enabled: bool) {
         match update {
             ArtworkUpdate::Unchanged => {}
             ArtworkUpdate::Clear => {
@@ -326,12 +362,20 @@ impl IslandRenderer {
                 self.artwork_aura_brush = None;
                 self.artwork_aura_bitmap = None;
                 self.artwork_size_px = (0, 0);
-                self.apply_media_theme_colors([0.38, 0.85, 1.0], 0.14);
+                self.last_media_accent = [0.38, 0.85, 1.0];
+                self.last_media_glow = 0.14;
+                if !(theme_accent_enabled && self.custom_theme_accent.is_some()) {
+                    self.apply_media_theme_colors(self.last_media_accent, self.last_media_glow);
+                }
             }
             ArtworkUpdate::Set(art) => {
                 let sz = (art.width, art.height);
                 let accent = boost_accent_for_readability(extract_vibrant_accent_rgb(&art.bgra));
-                self.apply_media_theme_colors(accent, 0.28);
+                self.last_media_accent = accent;
+                self.last_media_glow = 0.28;
+                if !(theme_accent_enabled && self.custom_theme_accent.is_some()) {
+                    self.apply_media_theme_colors(accent, 0.28);
+                }
 
                 let (aura_bgra, aura_w, aura_h) = build_ambient_aura_bgra(&art);
                 self.artwork_aura_bitmap = self
@@ -356,6 +400,112 @@ impl IslandRenderer {
                 }
             }
         }
+    }
+
+    pub fn set_custom_theme(
+        &mut self,
+        assets: Option<&crate::theme_image::CustomThemeAssets>,
+        blur_px: u8,
+        accent_enabled: bool,
+    ) {
+        let Some(data) = assets else {
+            self.custom_theme_brush = None;
+            self.custom_theme_bitmap = None;
+            self.custom_theme_size_px = (0, 0);
+            self.custom_theme_base_bg = None;
+            self.custom_theme_preview_brush = None;
+            self.custom_theme_preview_bitmap = None;
+            self.custom_theme_preview_size_px = (0, 0);
+            self.custom_theme_accent = None;
+            self.apply_media_theme_colors(self.last_media_accent, self.last_media_glow);
+            return;
+        };
+
+        let accent =
+            boost_accent_for_readability(extract_vibrant_accent_rgb(&data.preview.bgra));
+        self.custom_theme_accent = Some(accent);
+        self.sync_theme_accent(accent_enabled);
+
+        self.custom_theme_base_bg = Some(data.base_bg.clone());
+        self.last_theme_blur_px = blur_px.min(28);
+        let blurred = crate::theme_image::blur_theme_artwork(&data.base_bg, self.last_theme_blur_px);
+        if let Ok(bg_bmp) = self.upload_artwork_bitmap(&blurred) {
+            self.custom_theme_brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
+            self.custom_theme_bitmap = Some(bg_bmp);
+            self.custom_theme_size_px = (blurred.width, blurred.height);
+        } else {
+            self.custom_theme_brush = None;
+            self.custom_theme_bitmap = None;
+            self.custom_theme_size_px = (0, 0);
+        }
+
+        if let Ok(prev_bmp) = self.upload_artwork_bitmap(&data.preview) {
+            self.custom_theme_preview_brush = self.create_clamped_bitmap_brush(&prev_bmp).ok();
+            self.custom_theme_preview_bitmap = Some(prev_bmp);
+            self.custom_theme_preview_size_px = (data.preview.width, data.preview.height);
+        } else {
+            self.custom_theme_preview_brush = None;
+            self.custom_theme_preview_bitmap = None;
+            self.custom_theme_preview_size_px = (0, 0);
+        }
+    }
+
+    pub fn update_theme_blur(&mut self, blur_px: u8) {
+        let clamped = blur_px.min(28);
+        if clamped == self.last_theme_blur_px {
+            return;
+        }
+        let Some(base) = self.custom_theme_base_bg.as_ref() else {
+            self.last_theme_blur_px = clamped;
+            return;
+        };
+        self.last_theme_blur_px = clamped;
+        let blurred = crate::theme_image::blur_theme_artwork(base, clamped);
+        if let Ok(bg_bmp) = self.upload_artwork_bitmap(&blurred) {
+            self.custom_theme_brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
+            self.custom_theme_bitmap = Some(bg_bmp);
+            self.custom_theme_size_px = (blurred.width, blurred.height);
+        }
+    }
+
+    pub fn sync_theme_accent(&mut self, accent_enabled: bool) {
+        if accent_enabled && let Some(accent) = self.custom_theme_accent {
+            self.apply_media_theme_colors(accent, 0.28);
+        } else {
+            self.apply_media_theme_colors(self.last_media_accent, self.last_media_glow);
+        }
+    }
+
+    pub fn cache_notification_icon(
+        &mut self,
+        aumid: &str,
+        art: Option<&DecodedArtwork>,
+    ) {
+        let Some(icon) = art else {
+            return;
+        };
+        if self
+            .notif_icons
+            .iter()
+            .any(|e| e.aumid.eq_ignore_ascii_case(aumid))
+        {
+            return;
+        }
+        let Ok(bmp) = self.upload_artwork_bitmap(icon) else {
+            return;
+        };
+        let Ok(brush) = self.create_clamped_bitmap_brush(&bmp) else {
+            return;
+        };
+        if self.notif_icons.len() >= 16 {
+            self.notif_icons.remove(0);
+        }
+        self.notif_icons.push(CachedNotifIcon {
+            aumid: aumid.to_string(),
+            _bitmap: bmp,
+            brush,
+            size_px: (icon.width, icon.height),
+        });
     }
 
     fn warm_up_text_formats(&mut self) {
@@ -513,17 +663,41 @@ impl IslandRenderer {
         has_backdrop: bool,
     ) {
         if input.pill_opacity > 0.02 && input.pill.height >= 2.0 {
-            let show_media_aura = !matches!(
-                input.mode,
-                IslandMode::Slim
-                    | IslandMode::AntiExpanded
-                    | IslandMode::Settings
-                    | IslandMode::AudioDevices
-                    | IslandMode::Notice
-            ) && input.active_hud.is_none()
+            let allow_custom_theme = input.config.theme_bg_enabled
+                && !matches!(input.mode, IslandMode::Slim | IslandMode::Hidden)
+                && self.custom_theme_brush.is_some();
+            let show_media_aura = !allow_custom_theme
+                && !matches!(
+                    input.mode,
+                    IslandMode::Slim
+                        | IslandMode::AntiExpanded
+                        | IslandMode::AppNotification
+                        | IslandMode::Settings
+                        | IslandMode::AudioDevices
+                        | IslandMode::Notice
+                )
+                && input.active_hud.is_none()
                 && input.anti.is_none()
                 && input.media.has_session;
-            let anti_emphasis = if input.active_hud.is_none()
+            let anti_emphasis = if input.mode == IslandMode::AppNotification
+                && let Some(notif) = input.app_notification
+            {
+                let rgb = boost_accent_for_readability([
+                    notif.accent_rgb[0] as f32 / 255.0,
+                    notif.accent_rgb[1] as f32 / 255.0,
+                    notif.accent_rgb[2] as f32 / 255.0,
+                ]);
+                let brush = self.brushes.anti_accent.clone();
+                unsafe {
+                    brush.SetColor(&D2D1_COLOR_F {
+                        r: rgb[0],
+                        g: rgb[1],
+                        b: rgb[2],
+                        a: 0.92,
+                    });
+                }
+                Some(brush)
+            } else if input.active_hud.is_none()
                 && matches!(input.mode, IslandMode::Compact | IslandMode::AntiExpanded)
             {
                 input.anti.and_then(|s| match s.state {
@@ -540,12 +714,17 @@ impl IslandRenderer {
                     input.pill,
                     input.pill_opacity,
                     has_backdrop,
+                    allow_custom_theme,
+                    input.config.theme_dark_overlay_pct,
                     show_media_aura,
                     anti_emphasis.as_ref(),
                 );
             }
-            let (_, target_h, _, _) =
-                target_dimensions_for_state(input.mode, input.audio_devices.len());
+            let (_, target_h, _, _) = target_dimensions_for_view(
+                input.mode,
+                input.audio_devices.len(),
+                input.media.sessions.len(),
+            );
             let effective_alpha = input.content_alpha.clamp(0.0, 1.0)
                 * mode_content_reveal_alpha(input.pill, input.mode, target_h);
             if effective_alpha > 0.03 && input.mode != IslandMode::Hidden {
@@ -581,12 +760,15 @@ impl IslandRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pill_shell(
         &self,
         canvas: DrawCanvas<'_>,
         pill: PillRectDip,
         opacity: f32,
         has_backdrop: bool,
+        show_custom_theme: bool,
+        theme_dark_overlay_pct: u8,
         show_media_aura: bool,
         emphasis_border: Option<&ID2D1SolidColorBrush>,
     ) {
@@ -624,7 +806,8 @@ impl IslandRenderer {
             Y: pill.top + pill.height * 0.45,
         };
         let opacity = opacity.clamp(0.0, 1.0);
-        let has_video_aura = show_media_aura && self.artwork_aura_brush.is_some();
+        let has_custom_theme = show_custom_theme && self.custom_theme_brush.is_some();
+        let has_video_aura = !has_custom_theme && show_media_aura && self.artwork_aura_brush.is_some();
 
         unsafe {
             if !has_backdrop {
@@ -632,7 +815,28 @@ impl IslandRenderer {
                 canvas.ctx.FillRoundedRectangle(&rounded, &self.brushes.bg);
             }
 
-            if has_video_aura && let Some(aura_brush) = &self.artwork_aura_brush {
+            if has_custom_theme
+                && let Some(theme_brush) = &self.custom_theme_brush
+                && self.custom_theme_size_px.0 > 0
+                && self.custom_theme_size_px.1 > 0
+            {
+                let dst = rounded.rect;
+                let (bw, bh) = self.custom_theme_size_px;
+                let dst_w = (dst.right - dst.left).max(1.0);
+                let dst_h = (dst.bottom - dst.top).max(1.0);
+                let crop = compute_cover_crop_rect((bw, bh), dst_w, dst_h);
+                let mat = bitmap_rect_transform(crop.left, crop.top, crop.right, crop.bottom, dst);
+                theme_brush.SetTransform(&mat);
+                theme_brush.SetOpacity(opacity * 0.90);
+                canvas.ctx.FillRoundedRectangle(&rounded, theme_brush);
+
+                // Phủ lớp tối theo tỷ lệ người dùng chỉnh (0%..100%) trên ảnh nền.
+                let dark_alpha = (theme_dark_overlay_pct.min(100) as f32) / 100.0;
+                if dark_alpha > 0.005 {
+                    self.brushes.bg.SetOpacity(opacity * dark_alpha);
+                    canvas.ctx.FillRoundedRectangle(&rounded, &self.brushes.bg);
+                }
+            } else if has_video_aura && let Some(aura_brush) = &self.artwork_aura_brush {
                 // Giữ lớp nền khói tối đủ đầm (~0.48-0.56) dưới aura để nền trắng không tẩy nhạt màu video.
                 self.brushes.glass_fill.SetStartPoint(start);
                 self.brushes.glass_fill.SetEndPoint(end);
@@ -656,7 +860,11 @@ impl IslandRenderer {
                     .FillRoundedRectangle(&rounded, &self.brushes.glass_fill);
             }
 
-            let glow_scale = if has_video_aura { 1.0 } else { 0.24 };
+            let glow_scale = if has_custom_theme || has_video_aura {
+                0.92
+            } else {
+                0.24
+            };
             self.ambient_glow_brush.SetCenter(glow_center);
             self.ambient_glow_brush
                 .SetRadiusX((pill.width * 0.62).max(40.0));
@@ -715,8 +923,11 @@ impl IslandRenderer {
         input: &RenderFrameInput<'_>,
         effective_alpha: f32,
     ) {
-        let (target_w, target_h, target_r, _) =
-            target_dimensions_for_state(input.mode, input.audio_devices.len());
+        let (target_w, target_h, target_r, _) = target_dimensions_for_view(
+            input.mode,
+            input.audio_devices.len(),
+            input.media.sessions.len(),
+        );
         let need_clip = effective_alpha < 0.995
             || (input.pill.width - target_w).abs() > 0.5
             || (input.pill.height - target_h).abs() > 0.5
@@ -767,6 +978,7 @@ impl IslandRenderer {
             IslandMode::Compact => unsafe { self.draw_compact(canvas, input) },
             IslandMode::Expanded => unsafe { self.draw_expanded(canvas, input) },
             IslandMode::AntiExpanded => unsafe { self.draw_anti_expanded(canvas, input) },
+            IslandMode::AppNotification => unsafe { self.draw_app_notification(canvas, input) },
             IslandMode::Settings => unsafe { self.draw_settings(canvas, input) },
             IslandMode::AudioDevices => unsafe { self.draw_audio_devices(canvas, input) },
             IslandMode::Notice => unsafe { self.draw_notice(canvas, input) },
@@ -1007,11 +1219,11 @@ fn mode_content_reveal_alpha(pill: PillRectDip, mode: IslandMode, target_h: f32)
         }
         IslandMode::Expanded | IslandMode::AntiExpanded | IslandMode::Notice => {
             let grow_fade = ((pill.height - 58.0) / 52.0).clamp(0.0, 1.0);
-            let shrink_fade = ((245.0 - pill.height) / 60.0).clamp(0.0, 1.0);
+            let shrink_fade = ((260.0 - pill.height) / 60.0).clamp(0.0, 1.0);
             grow_fade.min(shrink_fade)
         }
         IslandMode::Settings => ((pill.height - 175.0) / 80.0).clamp(0.0, 1.0),
-        IslandMode::AudioDevices => {
+        IslandMode::AudioDevices | IslandMode::AppNotification => {
             let start = (target_h * 0.45).min(120.0);
             let span = (target_h * 0.35).max(36.0);
             ((pill.height - start) / span).clamp(0.0, 1.0)

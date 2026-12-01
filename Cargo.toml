@@ -1,6 +1,6 @@
 [package]
 name = "win-dynamic-island"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2024"
 default-run = "win-dynamic-island"
 description = "Thanh viên thuốc thông minh (Dynamic Island) gọn nhẹ cho Windows 11"
@@ -63,6 +63,7 @@ features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]

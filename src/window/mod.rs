@@ -4,6 +4,7 @@ mod modes;
 mod tests;
 mod workers;
 
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -52,30 +53,42 @@ use crate::hud::{
     WheelVolumeAccumulator, apply_volume_step,
 };
 use crate::media::{MediaCommand, MediaWorker, WM_APP_MEDIA_UPDATE};
+use crate::notifications::{
+    KnownNotifyApp, NotificationWorker, NotificationWorkerEvent, WM_APP_NOTIFICATION,
+    activate_notification_app, is_app_notification_allowed,
+};
 use crate::renderer::{IslandRenderer, RenderFrameInput, ShelfRenderInput};
 use crate::shelf::{
     IslandDropTarget, ShelfState, WM_APP_SHELF_DROP, WM_APP_SHELF_HOVER, extract_hdrop_paths,
     load_shelf_state, save_shelf_state, start_shelf_drag_out,
 };
 use crate::state::{
-    AppConfig, AudioOutputKind, DeviceHudCategory, HudContent, IslandAnimator, IslandMode,
-    IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS, MAX_SURFACE_HEIGHT_DIP,
-    MAX_SURFACE_WIDTH_DIP, MediaDisplayState, NoticeKind, PillRectDip, PixelRect, UiAction,
-    UiHitbox, UiRectDip, compute_pill_region_px, compute_surface_size_px,
-    compute_window_origin_px, current_windows_filetime_ticks, effective_mode,
-    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_interactive_hitboxes,
+    AppConfig, AppNotificationItem, AudioOutputKind, DeviceHudCategory, HudContent, IslandAnimator,
+    IslandMode, IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS,
+    MAX_SURFACE_HEIGHT_DIP, MAX_SURFACE_WIDTH_DIP, MediaDisplayState, MediaSwitchMode, NoticeKind,
+    PillRectDip, PixelRect, UiAction, UiHitbox, UiRectDip, compute_pill_region_px,
+    compute_surface_size_px, compute_window_origin_px, current_windows_filetime_ticks,
+    effective_mode, fill_app_notification_hitboxes, fill_audio_devices_hitboxes,
+    fill_compact_media_hitboxes, fill_expanded_media_hitboxes, fill_interactive_hitboxes,
     fill_notice_hitboxes, fill_shelf_hitboxes, fill_volume_hud_hitboxes, left_anti_pill_rect,
-    pill_contains_dip, shelf_contains_dip, shelf_pill_rect, should_close_subview_on_header_click,
+    pill_contains_dip, settings_slider_track_rect, shelf_contains_dip, shelf_pill_rect,
+    should_close_subview_on_header_click,
     should_collapse_expanded_on_blank_click, should_collapse_shelf_on_header_click,
-    target_dimensions_for_state, target_top_for_mode, timeline_ratio_for_x,
+    target_dimensions_for_view, target_top_for_mode, timeline_ratio_for_x,
     timeline_seek_hit_bounds, volume_seek_hit_bounds,
 };
+use crate::theme_image::{
+    install_custom_theme_from_path, load_custom_theme_assets, pick_theme_image_dialog,
+    remove_custom_theme_file,
+};
 use crate::tray::{
-    IDM_AUDIO_DEVICE_BASE, IDM_AUDIO_DEVICE_MAX, IDM_CHECK_UPDATE, IDM_EXIT, IDM_MONITOR_BASE,
-    IDM_MONITOR_MAX, IDM_OPEN_SETTINGS, IDM_TOGGLE_AUTO_HIDE, IDM_TOGGLE_AUTOSTART,
-    IDM_TOGGLE_EXPANDED, IDM_TOGGLE_FULLSCREEN, IDM_TOGGLE_HUD_DEVICE, IDM_TOGGLE_HUD_POWER,
-    IDM_TOGGLE_HUD_VOLUME, IDM_TOGGLE_HUD_WHEEL, IDM_TOGGLE_NOTCH_COLLAPSE, IDM_TOGGLE_VISIBLE,
-    IDM_TOGGLE_VISUALIZER, TrayIcon, WM_APP_TRAY, load_app_icon_for_window, to_wide_null,
+    IDM_AUDIO_DEVICE_BASE, IDM_AUDIO_DEVICE_MAX, IDM_CHECK_UPDATE, IDM_EXIT,
+    IDM_MEDIA_SESSION_BASE, IDM_MEDIA_SESSION_MAX, IDM_MONITOR_BASE, IDM_MONITOR_MAX,
+    IDM_NOTIFY_APP_BASE, IDM_NOTIFY_APP_MAX, IDM_OPEN_SETTINGS, IDM_TOGGLE_AUTO_HIDE,
+    IDM_TOGGLE_AUTOSTART, IDM_TOGGLE_EXPANDED, IDM_TOGGLE_FULLSCREEN, IDM_TOGGLE_HUD_DEVICE,
+    IDM_TOGGLE_HUD_POWER, IDM_TOGGLE_HUD_VOLUME, IDM_TOGGLE_HUD_WHEEL, IDM_TOGGLE_NOTCH_COLLAPSE,
+    IDM_TOGGLE_NOTIFICATIONS, IDM_TOGGLE_VISIBLE, IDM_TOGGLE_VISUALIZER, TrayIcon, WM_APP_TRAY,
+    load_app_icon_for_window, to_wide_null,
 };
 use crate::updater::{
     APP_VERSION, UpdateReleaseInfo, UpdaterEvent, WM_APP_UPDATE_EVENT, check_for_updates_async,
@@ -100,8 +113,11 @@ const TIMER_NOTICE_EXPIRE_ID: usize = 7;
 const TIMER_ANTI_EXPIRE_ID: usize = 8;
 const TIMER_SHELF_DRAG_LEAVE_ID: usize = 9;
 const TIMER_TRAY_RETRY_ID: usize = 10;
+const TIMER_APP_NOTIF_EXPIRE_ID: usize = 11;
 const AUTO_COLLAPSE_DELAY_MS: u32 = 5_000;
 const COMPACT_TO_NOTCH_DELAY_MS: u32 = 4_000;
+const APP_NOTIF_DISPLAY_MS: u32 = 4_000;
+const MAX_APP_NOTIF_QUEUE: usize = 15;
 const NOTICE_AUTO_DISMISS_MS: u32 = 4_000;
 const ANTI_TERMINAL_DISPLAY_MS: u32 = 4_000;
 const ANTI_ERROR_DISPLAY_MS: u32 = 10_000;
@@ -125,6 +141,46 @@ enum CaptureChange {
     None,
     Acquire,
     Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeftUpOutcome {
+    capture: CaptureChange,
+    rearm_track: bool,
+    open_theme_picker: bool,
+}
+
+impl LeftUpOutcome {
+    const fn none() -> Self {
+        Self {
+            capture: CaptureChange::None,
+            rearm_track: false,
+            open_theme_picker: false,
+        }
+    }
+
+    const fn release(rearm_track: bool) -> Self {
+        Self {
+            capture: CaptureChange::Release,
+            rearm_track,
+            open_theme_picker: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThemeSliderDrag {
+    Blur,
+    DarkOverlay,
+}
+
+impl ThemeSliderDrag {
+    const fn action(self) -> UiAction {
+        match self {
+            Self::Blur => UiAction::SeekThemeBlur,
+            Self::DarkOverlay => UiAction::SeekThemeDarkOverlay,
+        }
+    }
 }
 
 enum NoticePrimaryRole {
@@ -176,6 +232,7 @@ struct WindowController {
     timeline_drag_ratio: Option<f32>,
     dragging_volume: bool,
     volume_drag_ratio: Option<f32>,
+    dragging_theme_slider: Option<ThemeSliderDrag>,
     drag_render_dirty: bool,
     volume_hold_until: Option<Instant>,
     wheel_accum: WheelVolumeAccumulator,
@@ -224,6 +281,11 @@ struct WindowController {
     anti_expanded_key: Option<String>,
     anti_hooks_installed: bool,
     anti_spinner_phase: f32,
+    notification_worker: Option<NotificationWorker>,
+    known_notify_apps: Vec<KnownNotifyApp>,
+    app_notif_queue: VecDeque<AppNotificationItem>,
+    app_notif_index: usize,
+    app_notif_return_mode: IslandMode,
     shelf: ShelfState,
     shelf_drop_rx: Receiver<Vec<PathBuf>>,
     drop_target_registered: bool,
@@ -267,7 +329,7 @@ impl IslandWindow {
             return Err(windows::core::Error::from_thread());
         }
 
-        let config = load_config();
+        let mut config = load_config();
         let monitors = enumerate_monitors();
         let active_mon = select_monitor_or_default(&monitors, config.monitor_index);
         let (init_w, init_h) = compute_surface_size_px(active_mon.dpi_scale);
@@ -302,7 +364,7 @@ impl IslandWindow {
             return Err(windows::core::Error::from_thread());
         };
 
-        let renderer = match IslandRenderer::new(hwnd, active_mon.dpi_scale) {
+        let mut renderer = match IslandRenderer::new(hwnd, active_mon.dpi_scale) {
             Ok(r) => r,
             Err(err) => {
                 unsafe {
@@ -313,10 +375,24 @@ impl IslandWindow {
             }
         };
 
+        if let Some(theme_name) = config.custom_theme_file.clone() {
+            if let Some(assets) = load_custom_theme_assets(&theme_name) {
+                renderer.set_custom_theme(
+                    Some(&assets),
+                    config.theme_blur_px,
+                    config.theme_accent_enabled,
+                );
+            } else {
+                config.custom_theme_file = None;
+                save_config(&config);
+            }
+        }
+
         let vsync = VSyncTicker::start(hwnd);
-        let media_worker = MediaWorker::start(hwnd);
+        let media_worker = MediaWorker::start(hwnd, config.media_switch_mode);
         let audio_monitor = AudioMonitor::start(hwnd);
         let anti_watcher = AntiWatcher::start(hwnd);
+        let notification_worker = NotificationWorker::start(hwnd);
         let fg_hook = ForegroundHookGuard::install(hwnd);
         let anti_hooks_installed = are_anti_hooks_installed();
         let mut shelf = load_shelf_state();
@@ -353,7 +429,7 @@ impl IslandWindow {
         } else {
             IslandMode::Compact
         };
-        let initial_mode = effective_mode(rest_mode, config, false, false, false);
+        let initial_mode = effective_mode(rest_mode, &config, false, false, false);
         let controller = Box::new(WindowController {
             hwnd,
             config,
@@ -368,6 +444,7 @@ impl IslandWindow {
             timeline_drag_ratio: None,
             dragging_volume: false,
             volume_drag_ratio: None,
+            dragging_theme_slider: None,
             drag_render_dirty: false,
             volume_hold_until: None,
             wheel_accum: WheelVolumeAccumulator::default(),
@@ -416,6 +493,11 @@ impl IslandWindow {
             anti_expanded_key: None,
             anti_hooks_installed,
             anti_spinner_phase: 0.0,
+            notification_worker,
+            known_notify_apps: Vec::new(),
+            app_notif_queue: VecDeque::with_capacity(MAX_APP_NOTIF_QUEUE),
+            app_notif_index: 0,
+            app_notif_return_mode: rest_mode,
             shelf,
             shelf_drop_rx,
             drop_target_registered,
@@ -466,6 +548,7 @@ impl WindowController {
         self.cancel_hud_expire();
         self.cancel_notice_expire();
         self.cancel_anti_expire();
+        self.cancel_app_notif_expire();
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_FULLSCREEN_CHECK_ID) };
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_TIMELINE_TICK_ID) };
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_STARTUP_UPDATE_ID) };
@@ -483,6 +566,7 @@ impl WindowController {
             }
         }
         self.fg_hook.take();
+        self.notification_worker.take();
         self.anti_watcher.take();
         self.audio_monitor.take();
         self.media_worker.take();
@@ -629,6 +713,12 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_APP_NOTIFICATION => {
+            if let Some(ctrl) = get_controller_mut(hwnd) {
+                ctrl.handle_notification_worker_event();
+            }
+            LRESULT(0)
+        }
         WM_APP_SHELF_HOVER => {
             if let Some(ctrl) = get_controller_mut(hwnd) {
                 ctrl.handle_shelf_drag_hover(wparam.0 != 0);
@@ -689,6 +779,7 @@ unsafe extern "system" fn window_proc(
                     TIMER_COMPACT_TO_NOTCH_ID => ctrl.handle_compact_to_notch_timer(),
                     TIMER_HUD_EXPIRE_ID => ctrl.handle_hud_expire_timer(),
                     TIMER_ANTI_EXPIRE_ID => ctrl.handle_anti_expire_timer(),
+                    TIMER_APP_NOTIF_EXPIRE_ID => ctrl.handle_app_notif_expire_timer(),
                     TIMER_SHELF_DRAG_LEAVE_ID => ctrl.handle_shelf_drag_leave_timer(),
                     TIMER_NOTICE_EXPIRE_ID => ctrl.dismiss_notice(),
                     TIMER_FULLSCREEN_CHECK_ID => {
@@ -742,6 +833,7 @@ unsafe extern "system" fn window_proc(
             if let Some(ctrl) = get_controller_mut(hwnd) {
                 let cursor = if ctrl.dragging_timeline
                     || ctrl.dragging_volume
+                    || ctrl.dragging_theme_slider.is_some()
                     || ctrl.shelf_drag_candidate.is_some()
                     || ctrl.hovered_action.is_some()
                     || ctrl.hovered_header
@@ -797,18 +889,23 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let (capture, rearm_track) = get_controller_mut(hwnd).map_or(
-                (CaptureChange::None, false),
-                |ctrl| ctrl.handle_left_button_up(lparam),
-            );
-            if capture == CaptureChange::Release {
+            let outcome = get_controller_mut(hwnd)
+                .map_or(LeftUpOutcome::none(), |ctrl| ctrl.handle_left_button_up(lparam));
+            if outcome.capture == CaptureChange::Release {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                if rearm_track
+                if outcome.rearm_track
                     && let Some(ctrl) = get_controller_mut(hwnd)
                 {
                     ctrl.ensure_mouse_tracked();
+                }
+            }
+            if outcome.open_theme_picker {
+                // Chạy hộp thoại modal IFileOpenDialog ngoài borrow `&mut WindowController`.
+                let picked = pick_theme_image_dialog(hwnd);
+                if let Some(ctrl) = get_controller_mut(hwnd) {
+                    ctrl.apply_picked_theme_path(picked);
                 }
             }
             LRESULT(0)
@@ -844,6 +941,7 @@ unsafe extern "system" fn window_proc(
                             ctrl.requested_mode,
                             IslandMode::Expanded
                                 | IslandMode::AntiExpanded
+                                | IslandMode::AppNotification
                                 | IslandMode::Settings
                                 | IslandMode::AudioDevices
                                 | IslandMode::Notice
@@ -852,10 +950,11 @@ unsafe extern "system" fn window_proc(
                             let update_ver =
                                 ctrl.available_update.as_ref().map(|r| r.version_tag.as_str());
                             tray.show_context_menu(
-                                ctrl.config,
+                                &ctrl.config,
                                 &ctrl.media_state,
                                 &ctrl.monitors,
                                 &ctrl.audio_devices,
+                                &ctrl.known_notify_apps,
                                 expanded,
                                 update_ver,
                             );
@@ -929,6 +1028,7 @@ unsafe extern "system" fn window_proc(
                     IDM_TOGGLE_HUD_WHEEL => ctrl.execute_ui_action(UiAction::ToggleHudWheel),
                     IDM_TOGGLE_HUD_POWER => ctrl.execute_ui_action(UiAction::ToggleHudPower),
                     IDM_TOGGLE_HUD_DEVICE => ctrl.execute_ui_action(UiAction::ToggleHudDevice),
+                    IDM_TOGGLE_NOTIFICATIONS => ctrl.toggle_notifications_global(),
                     IDM_TOGGLE_AUTOSTART => ctrl.execute_ui_action(UiAction::ToggleAutostart),
                     IDM_CHECK_UPDATE => ctrl.handle_check_update_command(),
                     IDM_EXIT => ctrl.shutdown_and_destroy(),
@@ -944,6 +1044,12 @@ unsafe extern "system" fn window_proc(
                     }
                     id if (IDM_AUDIO_DEVICE_BASE..=IDM_AUDIO_DEVICE_MAX).contains(&id) => {
                         ctrl.select_audio_device_at(id - IDM_AUDIO_DEVICE_BASE);
+                    }
+                    id if (IDM_MEDIA_SESSION_BASE..=IDM_MEDIA_SESSION_MAX).contains(&id) => {
+                        ctrl.select_media_session_at(id - IDM_MEDIA_SESSION_BASE);
+                    }
+                    id if (IDM_NOTIFY_APP_BASE..=IDM_NOTIFY_APP_MAX).contains(&id) => {
+                        ctrl.toggle_notify_app_at(id - IDM_NOTIFY_APP_BASE);
                     }
                     _ => {}
                 }

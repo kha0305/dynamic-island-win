@@ -182,6 +182,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             timeline_drag_ratio: None,
             dragging_volume: false,
             volume_drag_ratio: None,
+            dragging_theme_slider: None,
             drag_render_dirty: false,
             volume_hold_until: None,
             wheel_accum: WheelVolumeAccumulator::default(),
@@ -234,6 +235,11 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             anti_expanded_key: None,
             anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
+            notification_worker: None,
+            known_notify_apps: Vec::new(),
+            app_notif_queue: VecDeque::with_capacity(MAX_APP_NOTIF_QUEUE),
+            app_notif_index: 0,
+            app_notif_return_mode: IslandMode::Slim,
             shelf: ShelfState::default(),
             shelf_drop_rx: std::sync::mpsc::channel().1,
             drop_target_registered: false,
@@ -1066,6 +1072,92 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 ctrl.anti_secondary_snapshot().map(|s| s.source),
                 Some(crate::anti::AntiSource::AgyCli)
             );
+        }
+
+        // 20. Thông báo xếp chồng tự bung 4s, bấm xem cái sau, bấm X trượt cái kế tiếp, hết thì thu gọn.
+        {
+            let ctrl = get_controller_mut(hwnd).unwrap();
+            ctrl.requested_mode = IslandMode::Slim;
+            ctrl.fullscreen_active = false;
+            ctrl.config.visible = true;
+            ctrl.push_app_notifications(vec![
+                AppNotificationItem {
+                    db_id: 101,
+                    aumid: String::from("ZaloDesktop"),
+                    app_name: String::from("Zalo"),
+                    title: String::from("Tin nhắn 1"),
+                    body: String::from("Nội dung 1"),
+                    accent_rgb: [0, 145, 255],
+                    arrival_ticks: 100,
+                },
+                AppNotificationItem {
+                    db_id: 102,
+                    aumid: String::from("com.squirrel.Discord.Discord"),
+                    app_name: String::from("Discord"),
+                    title: String::from("Tin nhắn 2"),
+                    body: String::from("Nội dung 2"),
+                    accent_rgb: [88, 101, 242],
+                    arrival_ticks: 200,
+                },
+            ]);
+            assert_eq!(ctrl.current_effective_mode(), IslandMode::AppNotification);
+            assert_eq!(ctrl.app_notif_queue.len(), 2);
+            assert_eq!(ctrl.app_notif_index, 0);
+            ctrl.advance_app_notification();
+            assert_eq!(ctrl.app_notif_index, 1);
+            ctrl.dismiss_current_app_notification();
+            assert_eq!(ctrl.app_notif_queue.len(), 1);
+            assert_eq!(ctrl.current_effective_mode(), IslandMode::AppNotification);
+            ctrl.dismiss_current_app_notification();
+            assert!(ctrl.app_notif_queue.is_empty());
+            assert_ne!(ctrl.current_effective_mode(), IslandMode::AppNotification);
+        }
+
+        // 21. Cài đặt theme mở rộng: 2 công tắc + 2 thanh trượt độ mờ / lớp phủ tối.
+        {
+            let ctrl = get_controller_mut(hwnd).unwrap();
+            ctrl.requested_mode = IslandMode::Settings;
+            ctrl.apply_target_and_render();
+            ctrl.animator = IslandAnimator::new(IslandMode::Settings);
+            assert!(ctrl.config.theme_bg_enabled);
+            assert!(ctrl.config.theme_accent_enabled);
+            ctrl.execute_ui_action(UiAction::ToggleThemeBg);
+            assert!(!ctrl.config.theme_bg_enabled);
+            ctrl.execute_ui_action(UiAction::ToggleThemeAccent);
+            assert!(!ctrl.config.theme_accent_enabled);
+
+            let blur_track = ctrl
+                .theme_slider_track_rect(ThemeSliderDrag::Blur)
+                .expect("blur track");
+            let dark_track = ctrl
+                .theme_slider_track_rect(ThemeSliderDrag::DarkOverlay)
+                .expect("dark overlay track");
+            let blur_x = ((blur_track.left + blur_track.width() * 0.5).round()) as i32;
+            let blur_y = ((blur_track.top + blur_track.height() * 0.5).round()) as i32;
+            let dark_x = ((dark_track.left + dark_track.width() * 0.8).round()) as i32;
+            let dark_y = ((dark_track.top + dark_track.height() * 0.5).round()) as i32;
+
+            assert_eq!(
+                ctrl.handle_left_button_down(make_lparam_xy(blur_x, blur_y)),
+                CaptureChange::Acquire
+            );
+            assert_eq!(ctrl.dragging_theme_slider, Some(ThemeSliderDrag::Blur));
+            let _ = ctrl.handle_mouse_move(make_lparam_xy(blur_track.right.round() as i32, blur_y));
+            let _ = ctrl.handle_left_button_up(make_lparam_xy(blur_track.right.round() as i32, blur_y));
+            assert_eq!(ctrl.dragging_theme_slider, None);
+            assert_eq!(ctrl.config.theme_blur_px, 28);
+
+            assert_eq!(
+                ctrl.handle_left_button_down(make_lparam_xy(dark_x, dark_y)),
+                CaptureChange::Acquire
+            );
+            assert_eq!(
+                ctrl.dragging_theme_slider,
+                Some(ThemeSliderDrag::DarkOverlay)
+            );
+            let _ = ctrl.handle_left_button_up(make_lparam_xy(dark_track.left.round() as i32, dark_y));
+            assert_eq!(ctrl.dragging_theme_slider, None);
+            assert_eq!(ctrl.config.theme_dark_overlay_pct, 0);
         }
 
         unsafe {

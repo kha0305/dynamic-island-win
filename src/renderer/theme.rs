@@ -655,3 +655,29 @@ pub(super) fn compute_center_crop_rect((w, h): (u32, u32)) -> Option<D2D_RECT_F>
         bottom: top + side,
     })
 }
+
+pub(super) fn compute_cover_crop_rect((w, h): (u32, u32), dst_w: f32, dst_h: f32) -> D2D_RECT_F {
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let target_ratio = (dst_w.max(1.0)) / (dst_h.max(1.0));
+    let src_ratio = wf / hf;
+    if src_ratio > target_ratio {
+        let crop_w = hf * target_ratio;
+        let left = (wf - crop_w) * 0.5;
+        D2D_RECT_F {
+            left,
+            top: 0.0,
+            right: left + crop_w,
+            bottom: hf,
+        }
+    } else {
+        let crop_h = wf / target_ratio;
+        let top = (hf - crop_h) * 0.5;
+        D2D_RECT_F {
+            left: 0.0,
+            top,
+            right: wf,
+            bottom: top + crop_h,
+        }
+    }
+}

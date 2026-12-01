@@ -10,7 +10,7 @@ use windows::core::PCWSTR;
 #[cfg(test)]
 use crate::install::format_autostart_command;
 pub use crate::install::set_autostart_for_exe;
-use crate::state::AppConfig;
+use crate::state::{AppConfig, MediaSwitchMode};
 use crate::tray::to_wide_null;
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -30,19 +30,19 @@ impl Drop for RegKeyGuard {
     }
 }
 
-pub fn config_file_path() -> Option<PathBuf> {
+pub fn app_data_dir() -> Option<PathBuf> {
     if cfg!(test) {
-        return Some(
-            std::env::temp_dir()
-                .join("wdi_test_profile")
-                .join("config.ini"),
-        );
+        return Some(std::env::temp_dir().join("wdi_test_profile"));
     }
     let base = std::env::var_os("LOCALAPPDATA")?;
     if base.is_empty() {
         return None;
     }
-    Some(PathBuf::from(base).join("WinDynamicIsland").join("config.ini"))
+    Some(PathBuf::from(base).join("WinDynamicIsland"))
+}
+
+pub fn config_file_path() -> Option<PathBuf> {
+    Some(app_data_dir()?.join("config.ini"))
 }
 
 pub fn load_config() -> AppConfig {
@@ -130,6 +130,48 @@ pub fn parse_config(text: &str) -> AppConfig {
                     cfg.anti_monitor_enabled = b;
                 }
             }
+            "media_switch_mode" => {
+                cfg.media_switch_mode = match val.to_ascii_lowercase().as_str() {
+                    "manual" => MediaSwitchMode::Manual,
+                    _ => MediaSwitchMode::AutoFollow,
+                };
+            }
+            "notifications_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.notifications_enabled = b;
+                }
+            }
+            "disabled_notify_apps" => {
+                cfg.disabled_notify_apps = val
+                    .split('|')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "custom_theme_file" => {
+                cfg.custom_theme_file = sanitize_local_theme_filename(val);
+            }
+            "theme_bg_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.theme_bg_enabled = b;
+                }
+            }
+            "theme_accent_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.theme_accent_enabled = b;
+                }
+            }
+            "theme_blur_px" => {
+                if let Ok(v) = val.parse::<u8>() {
+                    cfg.theme_blur_px = v.min(28);
+                }
+            }
+            "theme_dark_overlay_pct" => {
+                if let Ok(v) = val.parse::<u8>() {
+                    cfg.theme_dark_overlay_pct = v.min(100);
+                }
+            }
             "monitor_index" => {
                 if let Ok(idx) = val.parse::<usize>() {
                     cfg.monitor_index = idx;
@@ -141,9 +183,43 @@ pub fn parse_config(text: &str) -> AppConfig {
     cfg
 }
 
+fn sanitize_local_theme_filename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.contains(':')
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn serialize_config(cfg: &AppConfig) -> String {
+    let switch_mode = match cfg.media_switch_mode {
+        MediaSwitchMode::AutoFollow => "auto_follow",
+        MediaSwitchMode::Manual => "manual",
+    };
+    let disabled_apps = cfg
+        .disabled_notify_apps
+        .iter()
+        .map(|s| s.trim().replace(['|', '\r', '\n'], ""))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("|");
+    let theme_file = cfg
+        .custom_theme_file
+        .as_deref()
+        .and_then(sanitize_local_theme_filename)
+        .unwrap_or_default();
     format!(
-        "visible={}\nnotch_collapse_after_4s={}\nhud_volume_enabled={}\nhud_wheel_enabled={}\nhud_power_enabled={}\nhud_device_enabled={}\nauto_hide_when_idle={}\nauto_hide_fullscreen={}\nvisualizer_enabled={}\nanti_monitor_enabled={}\nmonitor_index={}\n",
+        "visible={}\nnotch_collapse_after_4s={}\nhud_volume_enabled={}\nhud_wheel_enabled={}\nhud_power_enabled={}\nhud_device_enabled={}\nauto_hide_when_idle={}\nauto_hide_fullscreen={}\nvisualizer_enabled={}\nanti_monitor_enabled={}\nmedia_switch_mode={}\nnotifications_enabled={}\ndisabled_notify_apps={}\ncustom_theme_file={}\ntheme_bg_enabled={}\ntheme_accent_enabled={}\ntheme_blur_px={}\ntheme_dark_overlay_pct={}\nmonitor_index={}\n",
         cfg.visible,
         cfg.notch_collapse_after_4s,
         cfg.hud_volume_enabled,
@@ -154,6 +230,14 @@ pub fn serialize_config(cfg: &AppConfig) -> String {
         cfg.auto_hide_fullscreen,
         cfg.visualizer_enabled,
         cfg.anti_monitor_enabled,
+        switch_mode,
+        cfg.notifications_enabled,
+        disabled_apps,
+        theme_file,
+        cfg.theme_bg_enabled,
+        cfg.theme_accent_enabled,
+        cfg.theme_blur_px.min(28),
+        cfg.theme_dark_overlay_pct.min(100),
         cfg.monitor_index,
     )
 }
@@ -368,6 +452,17 @@ mod tests {
             auto_hide_fullscreen: false,
             visualizer_enabled: false,
             anti_monitor_enabled: false,
+            media_switch_mode: MediaSwitchMode::Manual,
+            notifications_enabled: false,
+            disabled_notify_apps: vec![
+                String::from("Chrome"),
+                String::from("Microsoft.WindowsStore_8wekyb3d8bbwe!App"),
+            ],
+            custom_theme_file: Some(String::from("theme-bg.png")),
+            theme_bg_enabled: false,
+            theme_accent_enabled: false,
+            theme_blur_px: 22,
+            theme_dark_overlay_pct: 65,
             autostart: true,
             monitor_index: 2,
         };
@@ -383,9 +478,17 @@ mod tests {
         assert!(!parsed.auto_hide_fullscreen);
         assert!(!parsed.visualizer_enabled);
         assert!(!parsed.anti_monitor_enabled);
+        assert_eq!(parsed.media_switch_mode, MediaSwitchMode::Manual);
+        assert!(!parsed.notifications_enabled);
+        assert_eq!(parsed.disabled_notify_apps.len(), 2);
+        assert_eq!(parsed.custom_theme_file.as_deref(), Some("theme-bg.png"));
+        assert!(!parsed.theme_bg_enabled);
+        assert!(!parsed.theme_accent_enabled);
+        assert_eq!(parsed.theme_blur_px, 22);
+        assert_eq!(parsed.theme_dark_overlay_pct, 65);
         assert_eq!(parsed.monitor_index, 2);
 
-        let corrupted = "# comment\nbad_line\nmonitor_index=abc\nvisible=not_a_bool\nauto_hide_when_idle=1\n";
+        let corrupted = "# comment\nbad_line\nmonitor_index=abc\nvisible=not_a_bool\nauto_hide_when_idle=1\ncustom_theme_file=C:\\Users\\test\\pic.png\n";
         let fallback = parse_config(corrupted);
         assert!(fallback.visible);
         assert!(fallback.notch_collapse_after_4s);
@@ -394,6 +497,9 @@ mod tests {
         assert!(fallback.hud_power_enabled);
         assert!(fallback.auto_hide_when_idle);
         assert!(fallback.auto_hide_fullscreen);
+        assert_eq!(fallback.media_switch_mode, MediaSwitchMode::AutoFollow);
+        assert!(fallback.notifications_enabled);
+        assert_eq!(fallback.custom_theme_file, None);
         assert_eq!(fallback.monitor_index, 0);
     }
 

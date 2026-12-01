@@ -27,11 +27,11 @@
 | Thành phần | Đường dẫn | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- |
 | Luật riêng dự án | `GEMINI.md` | HOÀN TẤT | Kế thừa `global_rules.md` + ràng buộc Win32/Rust |
-| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi Mục #001–#039 gồm `v0.3.5`, `dual-anti-left-pill` và sửa lỗi #022–#024 |
-| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã đối chiếu toàn bộ checklist (`53/53` + `1/1`) và ghi nhận Lỗi #001–#024 |
-| Đặc tả tính năng | `specs/dual-anti-left-pill/spec.md` (kế thừa `specs/dynamic-island/`..`device-hud-and-anti-fix/`) | ĐÃ CHỐT | Đã hoàn tất đặc tả và nghiệm thu toàn bộ đến `dual-anti-left-pill` |
-| Kế hoạch & Công việc | `specs/*/plan.md` (+ `tasks.md`) | HOÀN TẤT | Đã hoàn thành toàn bộ đầu việc đến `dual-anti-left-pill` |
-| Mã nguồn & CI/CD | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs`, `.github/workflows/release.yml` | SẴN SÀNG PHÁT HÀNH | `clippy --locked` sạch, `53/53` + `1/1` tests đạt, `dist/` có cả Setup (`1,610,240 bytes`) lẫn Portable (`1,123,328 bytes` / `.zip` `573,958 bytes`) |
+| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi Mục #001–#041 gồm `v0.3.6` (Multi-session GSMTC, Thông báo app theo skin + sửa WAL, Theme ảnh tự chọn + 4 tùy chỉnh mở rộng) |
+| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã đối chiếu toàn bộ checklist (`59/59` + `1/1`) và ghi nhận Lỗi #001–#025 |
+| Đặc tả tính năng | `specs/v036-multi-media-notif-theme/spec.md` | ĐÃ CHỐT | Đã hoàn tất đặc tả và nghiệm thu bản build `v0.3.6` |
+| Kế hoạch & Công việc | `specs/v036-multi-media-notif-theme/{plan,tasks}.md` | HOÀN TẤT | Đã hoàn thành toàn bộ đầu việc `T1`–`T6` |
+| Mã nguồn & CI/CD | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs`, `.github/workflows/release.yml` | ĐÃ PHÁT HÀNH | `clippy --locked` sạch, `59/59` + `1/1` tests đạt, `dist/` có Setup (`1,711,104 bytes`) và Portable (`1,224,192 bytes` / `.zip` `620,765 bytes`) |
 
 ---
 

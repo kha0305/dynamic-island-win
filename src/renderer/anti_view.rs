@@ -153,6 +153,8 @@ impl IslandRenderer {
                 opacity,
                 has_backdrop,
                 false,
+                45,
+                false,
                 emphasis.as_ref(),
             );
         }

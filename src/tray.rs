@@ -16,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use crate::hud::AudioOutputDevice;
+use crate::notifications::{KnownNotifyApp, is_app_notification_allowed};
 use crate::state::{AppConfig, MediaDisplayState};
 use crate::updater::APP_VERSION;
 use crate::watcher::DisplayMonitor;
@@ -36,11 +37,16 @@ pub const IDM_TOGGLE_HUD_VOLUME: usize = 1010;
 pub const IDM_TOGGLE_HUD_WHEEL: usize = 1011;
 pub const IDM_TOGGLE_HUD_POWER: usize = 1012;
 pub const IDM_TOGGLE_HUD_DEVICE: usize = 1013;
+pub const IDM_TOGGLE_NOTIFICATIONS: usize = 1014;
 pub const IDM_EXIT: usize = 1099;
 pub const IDM_MONITOR_BASE: usize = 2000;
 pub const IDM_MONITOR_MAX: usize = 2031;
 pub const IDM_AUDIO_DEVICE_BASE: usize = 2100;
 pub const IDM_AUDIO_DEVICE_MAX: usize = 2131;
+pub const IDM_MEDIA_SESSION_BASE: usize = 2200;
+pub const IDM_MEDIA_SESSION_MAX: usize = 2215;
+pub const IDM_NOTIFY_APP_BASE: usize = 2300;
+pub const IDM_NOTIFY_APP_MAX: usize = 2331;
 
 pub const IDI_APP_ICON: u16 = 1;
 
@@ -143,12 +149,14 @@ impl TrayIcon {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show_context_menu(
         &self,
-        config: AppConfig,
+        config: &AppConfig,
         media: &MediaDisplayState,
         monitors: &[DisplayMonitor],
         audio_devices: &[AudioOutputDevice],
+        known_notify_apps: &[KnownNotifyApp],
         is_expanded: bool,
         available_update: Option<&str>,
     ) {
@@ -262,6 +270,56 @@ impl TrayIcon {
                 append_popup_submenu(sub_customize, sub_monitors, "Màn hình hiển thị");
             }
             append_popup_submenu(menu, sub_customize, "Tùy chỉnh");
+        }
+
+        if media.sessions.len() >= 2
+            && let Ok(sub_media) = unsafe { CreatePopupMenu() }
+        {
+            for (idx, sess) in media.sessions.iter().enumerate() {
+                if IDM_MEDIA_SESSION_BASE + idx > IDM_MEDIA_SESSION_MAX {
+                    break;
+                }
+                let label = if sess.is_playing {
+                    format!("{} (Đang phát)", sess.source_app)
+                } else {
+                    sess.source_app.clone()
+                };
+                append_menu_item(
+                    sub_media,
+                    IDM_MEDIA_SESSION_BASE + idx,
+                    &label,
+                    sess.is_active,
+                );
+            }
+            append_popup_submenu(menu, sub_media, "Phiên phát nhạc");
+        }
+
+        if let Ok(sub_notify) = unsafe { CreatePopupMenu() } {
+            append_menu_item(
+                sub_notify,
+                IDM_TOGGLE_NOTIFICATIONS,
+                "Hiển thị thông báo ứng dụng",
+                config.notifications_enabled,
+            );
+            let _ = unsafe { AppendMenuW(sub_notify, MF_SEPARATOR, 0, PCWSTR::null()) };
+            if known_notify_apps.is_empty() {
+                append_disabled_header(sub_notify, "Chưa có ứng dụng gửi thông báo");
+            } else {
+                for (idx, app) in known_notify_apps.iter().enumerate() {
+                    if IDM_NOTIFY_APP_BASE + idx > IDM_NOTIFY_APP_MAX {
+                        break;
+                    }
+                    let allowed =
+                        is_app_notification_allowed(&app.aumid, &config.disabled_notify_apps);
+                    append_menu_item(
+                        sub_notify,
+                        IDM_NOTIFY_APP_BASE + idx,
+                        &app.display_name,
+                        allowed,
+                    );
+                }
+            }
+            append_popup_submenu(menu, sub_notify, "Thông báo ứng dụng");
         }
 
         if let Ok(sub_audio) = unsafe { CreatePopupMenu() } {

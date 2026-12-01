@@ -11,10 +11,15 @@ pub fn target_top_for_mode(mode: IslandMode) -> f32 {
         IslandMode::Compact => 2.0,
         IslandMode::Expanded
         | IslandMode::AntiExpanded
+        | IslandMode::AppNotification
         | IslandMode::Settings
         | IslandMode::AudioDevices
         | IslandMode::Notice => TOP_MARGIN_DIP,
     }
+}
+
+pub fn expanded_height_for_sessions(session_count: usize) -> f32 {
+    if session_count >= 2 { 194.0 } else { 160.0 }
 }
 
 pub fn target_dimensions_for_mode(mode: IslandMode) -> (f32, f32, f32, f32) {
@@ -24,7 +29,8 @@ pub fn target_dimensions_for_mode(mode: IslandMode) -> (f32, f32, f32, f32) {
         IslandMode::Compact => (338.0, 40.0, 20.0, 1.0),
         IslandMode::Expanded => (424.0, 160.0, 28.0, 1.0),
         IslandMode::AntiExpanded => (424.0, 154.0, 28.0, 1.0),
-        IslandMode::Settings => (424.0, 436.0, 26.0, 1.0),
+        IslandMode::AppNotification => (424.0, 108.0, 26.0, 1.0),
+        IslandMode::Settings => (424.0, 650.0, 26.0, 1.0),
         IslandMode::AudioDevices => (
             424.0,
             audio_devices_height_for_count(MAX_AUDIO_DEVICES_VISIBLE),
@@ -35,20 +41,31 @@ pub fn target_dimensions_for_mode(mode: IslandMode) -> (f32, f32, f32, f32) {
     }
 }
 
-pub fn target_dimensions_for_state(
+pub fn target_dimensions_for_view(
     mode: IslandMode,
     audio_device_count: usize,
+    media_session_count: usize,
 ) -> (f32, f32, f32, f32) {
-    if mode == IslandMode::AudioDevices {
-        (424.0, audio_devices_height_for_count(audio_device_count), 26.0, 1.0)
-    } else {
-        target_dimensions_for_mode(mode)
+    match mode {
+        IslandMode::AudioDevices => (
+            424.0,
+            audio_devices_height_for_count(audio_device_count),
+            26.0,
+            1.0,
+        ),
+        IslandMode::Expanded => (
+            424.0,
+            expanded_height_for_sessions(media_session_count),
+            28.0,
+            1.0,
+        ),
+        _ => target_dimensions_for_mode(mode),
     }
 }
 
 pub fn effective_mode(
     requested: IslandMode,
-    config: AppConfig,
+    config: &AppConfig,
     fullscreen_active: bool,
     has_media: bool,
     hud_active: bool,
@@ -159,17 +176,21 @@ impl IslandAnimator {
 
     #[cfg(test)]
     pub fn set_target_mode(&mut self, mode: IslandMode) {
-        self.set_target_mode_with_audio_count(mode, MAX_AUDIO_DEVICES_VISIBLE);
+        self.set_target_mode_with_counts(mode, MAX_AUDIO_DEVICES_VISIBLE, 0);
     }
 
-    pub fn set_target_mode_with_audio_count(
+    pub fn set_target_mode_with_counts(
         &mut self,
         mode: IslandMode,
         audio_device_count: usize,
+        media_session_count: usize,
     ) {
-        let (w, h, r, a) = target_dimensions_for_state(mode, audio_device_count);
+        let (w, h, r, a) =
+            target_dimensions_for_view(mode, audio_device_count, media_session_count);
         if self.target_mode == mode {
-            if mode == IslandMode::AudioDevices && (self.height.target - h).abs() >= 0.01 {
+            if matches!(mode, IslandMode::AudioDevices | IslandMode::Expanded)
+                && (self.height.target - h).abs() >= 0.01
+            {
                 self.height.set_target(h);
             }
             return;

@@ -1,16 +1,63 @@
 use super::{IslandMode, MAX_AUDIO_DEVICES_VISIBLE, PillRectDip, UiAction, UiHitbox, UiRectDip};
 
+pub const MAX_MEDIA_SESSION_CHIPS: usize = 4;
+
 /// Bố cục nút bấm dùng chung giữa lớp vẽ (`renderer`) và xử lý chuột (`window`).
 pub fn fill_interactive_hitboxes(pill: PillRectDip, mode: IslandMode, out: &mut Vec<UiHitbox>) {
     out.clear();
     match mode {
         IslandMode::Expanded => fill_expanded_hitboxes(pill, out),
         IslandMode::AntiExpanded => fill_anti_expanded_hitboxes(pill, out),
+        IslandMode::AppNotification => fill_app_notification_hitboxes(pill, false, out),
         IslandMode::Settings => fill_settings_hitboxes(pill, out),
         IslandMode::AudioDevices => fill_audio_devices_hitboxes(pill, 0, out),
         IslandMode::Notice => fill_notice_hitboxes(pill, false, out),
         _ => {}
     }
+}
+
+pub fn fill_app_notification_hitboxes(
+    pill: PillRectDip,
+    has_next: bool,
+    out: &mut Vec<UiHitbox>,
+) {
+    out.clear();
+    let pad_x = 16.0;
+    let inner_right = pill.left + pill.width - pad_x;
+    let header_top = pill.top + 11.0;
+    let header_bottom = pill.top + 35.0;
+
+    if has_next {
+        out.push(UiHitbox {
+            rect: UiRectDip {
+                left: inner_right - 84.0,
+                top: header_top,
+                right: inner_right - 30.0,
+                bottom: header_bottom,
+            },
+            action: UiAction::AppNotifNext,
+        });
+    }
+
+    out.push(UiHitbox {
+        rect: UiRectDip {
+            left: inner_right - 24.0,
+            top: header_top,
+            right: inner_right,
+            bottom: header_bottom,
+        },
+        action: UiAction::AppNotifDismiss,
+    });
+
+    out.push(UiHitbox {
+        rect: UiRectDip {
+            left: pill.left + 14.0,
+            top: pill.top + 38.0,
+            right: pill.left + pill.width - 14.0,
+            bottom: pill.top + pill.height - 8.0,
+        },
+        action: UiAction::AppNotifOpen,
+    });
 }
 
 pub fn fill_compact_media_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
@@ -189,6 +236,43 @@ pub fn pill_contains_dip(pill: PillRectDip, x_dip: f32, y_dip: f32, pad: f32) ->
         && y_dip <= pill.top + pill.height + pad
 }
 
+pub fn fill_expanded_media_hitboxes(
+    pill: PillRectDip,
+    session_count: usize,
+    out: &mut Vec<UiHitbox>,
+) {
+    out.clear();
+    fill_expanded_hitboxes(pill, out);
+    if session_count < 2 {
+        return;
+    }
+    let count = session_count.min(MAX_MEDIA_SESSION_CHIPS);
+    let pad_x = 16.0;
+    let gap = 6.0;
+    let inner_left = pill.left + pad_x;
+    let inner_w = (pill.width - pad_x * 2.0).max(80.0);
+    let chip_w = ((inner_w - gap * (count as f32 - 1.0)) / count as f32).max(40.0);
+    let chip_top = pill.top + 156.0;
+    let chip_bottom = chip_top + 26.0;
+    for idx in 0..count {
+        let left = inner_left + idx as f32 * (chip_w + gap);
+        let right = if idx + 1 == count {
+            pill.left + pill.width - pad_x
+        } else {
+            left + chip_w
+        };
+        out.push(UiHitbox {
+            rect: UiRectDip {
+                left,
+                top: chip_top,
+                right,
+                bottom: chip_bottom,
+            },
+            action: UiAction::SelectMediaSession(idx),
+        });
+    }
+}
+
 fn fill_expanded_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
     let timeline_track = UiRectDip {
         left: pill.left + 60.0,
@@ -197,7 +281,7 @@ fn fill_expanded_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
         bottom: pill.top + 110.0,
     };
 
-    let controls_bottom = pill.top + pill.height - 10.0;
+    let controls_bottom = pill.top + 150.0;
     let center_x = pill.left + pill.width * 0.5;
 
     let prev_btn = UiRectDip {
@@ -325,8 +409,22 @@ pub fn should_collapse_shelf_on_header_click(
         && up_pos.1 < header_limit_y
 }
 
-pub fn settings_section_tops(pill: PillRectDip) -> [f32; 3] {
-    [pill.top + 39.0, pill.top + 132.0, pill.top + 263.0]
+pub fn settings_section_tops(pill: PillRectDip) -> [f32; 4] {
+    [
+        pill.top + 39.0,
+        pill.top + 132.0,
+        pill.top + 263.0,
+        pill.top + 473.0,
+    ]
+}
+
+pub fn settings_slider_track_rect(card: UiRectDip) -> UiRectDip {
+    UiRectDip {
+        left: card.left + 104.0,
+        top: card.top,
+        right: (card.right - 52.0).max(card.left + 140.0),
+        bottom: card.bottom,
+    }
 }
 
 fn fill_settings_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
@@ -349,7 +447,14 @@ fn fill_settings_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
     let row3_top = pill.top + 148.0;
     let row4_top = row3_top + row_h + gap;
     let row5_top = row4_top + row_h + gap;
-    let row6_top = pill.top + 279.0;
+    let theme_top = pill.top + 279.0;
+    let theme_h = 42.0;
+    let t_sub_h = 30.0;
+    let t_bg_top = theme_top + theme_h + 6.0;
+    let t_acc_top = t_bg_top + t_sub_h + 5.0;
+    let t_blur_top = t_acc_top + t_sub_h + 5.0;
+    let t_dark_top = t_blur_top + t_sub_h + 5.0;
+    let row6_top = pill.top + 489.0;
     let row7_top = row6_top + row_h + gap;
     let row8_top = row7_top + row_h + gap;
     let bottom_h = 32.0;
@@ -436,10 +541,73 @@ fn fill_settings_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
             rect: UiRectDip {
                 left: inner_left,
                 top: row5_top,
-                right: inner_right,
+                right: inner_left + col_w,
                 bottom: row5_top + row_h,
             },
             action: UiAction::OpenAudioDevices,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left + col_w + gap,
+                top: row5_top,
+                right: inner_right,
+                bottom: row5_top + row_h,
+            },
+            action: UiAction::ToggleMediaSwitchMode,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left,
+                top: theme_top,
+                right: inner_right - 68.0,
+                bottom: theme_top + theme_h,
+            },
+            action: UiAction::ChooseThemeImage,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_right - 62.0,
+                top: theme_top,
+                right: inner_right,
+                bottom: theme_top + theme_h,
+            },
+            action: UiAction::ClearThemeImage,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left,
+                top: t_bg_top,
+                right: inner_right,
+                bottom: t_bg_top + t_sub_h,
+            },
+            action: UiAction::ToggleThemeBg,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left,
+                top: t_acc_top,
+                right: inner_right,
+                bottom: t_acc_top + t_sub_h,
+            },
+            action: UiAction::ToggleThemeAccent,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left,
+                top: t_blur_top,
+                right: inner_right,
+                bottom: t_blur_top + t_sub_h,
+            },
+            action: UiAction::SeekThemeBlur,
+        },
+        UiHitbox {
+            rect: UiRectDip {
+                left: inner_left,
+                top: t_dark_top,
+                right: inner_right,
+                bottom: t_dark_top + t_sub_h,
+            },
+            action: UiAction::SeekThemeDarkOverlay,
         },
         UiHitbox {
             rect: UiRectDip {

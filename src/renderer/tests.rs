@@ -101,11 +101,13 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         muted: false,
         available: true,
     };
+    let default_cfg = AppConfig::default();
     for mode in [
         IslandMode::Slim,
         IslandMode::Compact,
         IslandMode::Expanded,
         IslandMode::AntiExpanded,
+        IslandMode::AppNotification,
         IslandMode::Settings,
         IslandMode::AudioDevices,
         IslandMode::Notice,
@@ -123,12 +125,23 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         } else {
             None
         };
+        let sample_notif = (mode == IslandMode::AppNotification).then(|| {
+            crate::state::AppNotificationItem {
+                db_id: 1,
+                aumid: String::from("ZaloDesktop"),
+                app_name: String::from("Zalo"),
+                title: String::from("Tin nhắn mới"),
+                body: String::from("Đã kiểm tra thử nghiệm thẻ thông báo."),
+                accent_rgb: [0, 145, 255],
+                arrival_ticks: 0,
+            }
+        });
         let input = RenderFrameInput {
             pill,
             mode,
             pill_opacity: if mode == IslandMode::Hidden { 0.0 } else { 1.0 },
             content_alpha: if mode == IslandMode::Hidden { 0.0 } else { 1.0 },
-            config: AppConfig::default(),
+            config: &default_cfg,
             media: &media,
             active_hud: None,
             volume_scrub_ratio: None,
@@ -145,9 +158,12 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             notice: sample_notice,
             available_update_tag: Some("v0.2.2"),
             anti: None,
-        anti_secondary: None,
-        anti_hooks_installed: false,
+            anti_secondary: None,
+            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
+            app_notification: sample_notif.as_ref(),
+            app_notif_index: 0,
+            app_notif_total: 2,
             shelf: ShelfRenderInput::default(),
         };
         renderer.render(&input).expect("renderer.render");
@@ -163,7 +179,7 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             mode: IslandMode::Notice,
             pill_opacity: 1.0,
             content_alpha: 1.0,
-            config: AppConfig::default(),
+            config: &default_cfg,
             media: &media,
             active_hud: None,
             volume_scrub_ratio: None,
@@ -186,9 +202,12 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             }),
             available_update_tag: None,
             anti: None,
-        anti_secondary: None,
-        anti_hooks_installed: false,
+            anti_secondary: None,
+            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
+            app_notification: None,
+            app_notif_index: 0,
+            app_notif_total: 0,
             shelf: ShelfRenderInput::default(),
         };
         renderer
@@ -200,11 +219,29 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         height: 20,
         bgra: [30, 50, 210, 255].repeat(32 * 20),
     };
-    renderer.update_artwork(ArtworkUpdate::Set(sample_art));
+    renderer.update_artwork(ArtworkUpdate::Set(sample_art), default_cfg.theme_accent_enabled);
     assert!(renderer.artwork_aura_bitmap.is_some());
     let mut active_media = media.clone();
     active_media.has_session = true;
     active_media.is_playing = true;
+    active_media.sessions = vec![
+        crate::state::MediaSessionSummary {
+            id: 1,
+            aumid: String::from("Spotify"),
+            source_app: String::from("Spotify"),
+            title: String::from("Bài 1"),
+            is_playing: true,
+            is_active: true,
+        },
+        crate::state::MediaSessionSummary {
+            id: 2,
+            aumid: String::from("Chrome"),
+            source_app: String::from("Google Chrome"),
+            title: String::from("Video 2"),
+            is_playing: false,
+            is_active: false,
+        },
+    ];
     active_media.timeline = crate::state::TimelineState {
         available: true,
         start_ticks: 0,
@@ -217,7 +254,7 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         mode: IslandMode::Slim,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &active_media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -237,6 +274,9 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         anti_secondary: None,
         anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     renderer
@@ -247,7 +287,7 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         mode: IslandMode::Compact,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &active_media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -267,6 +307,9 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         anti_secondary: None,
         anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     renderer
@@ -281,12 +324,38 @@ fn winrt_glass_backdrop_initializes_and_renders() {
     renderer
         .render(&compact_paused_input)
         .expect("render paused Compact pill");
+    let mut exp_multi_anim = IslandAnimator::new(IslandMode::Slim);
+    exp_multi_anim.set_target_mode_with_counts(IslandMode::Expanded, 0, active_media.sessions.len());
+    let mut t_exp = std::time::Instant::now();
+    for _ in 0..300 {
+        t_exp += std::time::Duration::from_millis(8);
+        if !exp_multi_anim.step(t_exp) {
+            break;
+        }
+    }
+    let custom_theme = crate::theme_image::CustomThemeAssets {
+        file_name: String::from("theme-bg.png"),
+        base_bg: DecodedArtwork {
+            width: 8,
+            height: 8,
+            bgra: [210, 120, 40, 255].repeat(64),
+        },
+        preview: DecodedArtwork {
+            width: 8,
+            height: 8,
+            bgra: [210, 120, 40, 255].repeat(64),
+        },
+    };
+    renderer.set_custom_theme(Some(&custom_theme), 14, true);
+    renderer.update_theme_blur(20);
+    renderer.sync_theme_accent(false);
+    renderer.sync_theme_accent(true);
     let expanded_input = RenderFrameInput {
-        pill: IslandAnimator::new(IslandMode::Expanded).current_pill(),
+        pill: exp_multi_anim.current_pill(),
         mode: IslandMode::Expanded,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &active_media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -306,13 +375,17 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         anti_secondary: None,
         anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     renderer
         .render(&expanded_input)
-        .expect("render with artwork aura");
+        .expect("render multi-session Expanded with custom theme");
+    renderer.set_custom_theme(None, 14, true);
     let mut dev_anim = IslandAnimator::new(IslandMode::Slim);
-    dev_anim.set_target_mode_with_audio_count(IslandMode::AudioDevices, sample_devices.len());
+    dev_anim.set_target_mode_with_counts(IslandMode::AudioDevices, sample_devices.len(), 0);
     let mut t = std::time::Instant::now();
     for _ in 0..300 {
         t += std::time::Duration::from_millis(8);
@@ -325,7 +398,7 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         mode: IslandMode::AudioDevices,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &active_media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -345,6 +418,9 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         anti_secondary: None,
         anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     renderer
@@ -392,7 +468,7 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             mode: IslandMode::Compact,
             pill_opacity: 1.0,
             content_alpha: 1.0,
-            config: AppConfig::default(),
+            config: &default_cfg,
             media: &active_media,
             active_hud: Some(hud),
             volume_scrub_ratio: None,
@@ -409,14 +485,17 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             notice: None,
             available_update_tag: None,
             anti: None,
-        anti_secondary: None,
-        anti_hooks_installed: false,
+            anti_secondary: None,
+            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
+            app_notification: None,
+            app_notif_index: 0,
+            app_notif_total: 0,
             shelf: ShelfRenderInput::default(),
         };
         renderer.render(&hud_input).expect("render HUD Compact");
     }
-    renderer.update_artwork(ArtworkUpdate::Clear);
+    renderer.update_artwork(ArtworkUpdate::Clear, default_cfg.theme_accent_enabled);
     assert!(renderer.artwork_aura_bitmap.is_none());
 
     renderer.hide_backdrop();
@@ -539,12 +618,13 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
     let target_img: ID2D1Image = gpu_bmp.cast().expect("ID2D1Image");
     let pill = IslandAnimator::new(IslandMode::Settings).current_pill();
     let media = MediaDisplayState::default();
+    let default_cfg = AppConfig::default();
     let input = RenderFrameInput {
         pill,
         mode: IslandMode::Settings,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -564,6 +644,9 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
         anti_secondary: None,
         anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     let clear = D2D1_COLOR_F {
@@ -585,7 +668,7 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
         off_ctx.SetDpi(96.0, 96.0);
         off_ctx.SetTransform(&canvas.base_transform());
         off_ctx.Clear(Some(&clear));
-        renderer.draw_pill_shell(canvas, pill, 1.0, true, false, None);
+        renderer.draw_pill_shell(canvas, pill, 1.0, true, false, 45, false, None);
         renderer.draw_clipped_contents(canvas, &input, 1.0);
         off_ctx.EndDraw(None, None).expect("EndDraw");
     }
@@ -754,6 +837,7 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
         },
     ];
 
+    let default_cfg = AppConfig::default();
     for (open, items, hover) in [
         (false, &[][..], None),
         (true, &sample_items[..1], Some(UiAction::ShelfToggleSelect(0))),
@@ -764,7 +848,7 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
             mode: IslandMode::Compact,
             pill_opacity: 1.0,
             content_alpha: 1.0,
-            config: AppConfig::default(),
+            config: &default_cfg,
             media: &media,
             active_hud: None,
             volume_scrub_ratio: None,
@@ -781,9 +865,12 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
             notice: None,
             available_update_tag: Some("v0.3.0"),
             anti: Some(&anti),
-        anti_secondary: None,
-        anti_hooks_installed: true,
+            anti_secondary: None,
+            anti_hooks_installed: true,
             anti_spinner_phase: 1.75,
+            app_notification: None,
+            app_notif_index: 0,
+            app_notif_total: 0,
             shelf: ShelfRenderInput {
                 visible: true,
                 open,
@@ -800,7 +887,7 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
         mode: IslandMode::AntiExpanded,
         pill_opacity: 1.0,
         content_alpha: 1.0,
-        config: AppConfig::default(),
+        config: &default_cfg,
         media: &media,
         active_hud: None,
         volume_scrub_ratio: None,
@@ -820,6 +907,9 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
         anti_secondary: None,
         anti_hooks_installed: true,
         anti_spinner_phase: 1.75,
+        app_notification: None,
+        app_notif_index: 0,
+        app_notif_total: 0,
         shelf: ShelfRenderInput::default(),
     };
     renderer

@@ -5,16 +5,18 @@ mod tests;
 
 pub use animator::{
     IslandAnimator, compute_pill_region_px, compute_surface_size_px, compute_window_origin_px,
-    effective_mode, target_dimensions_for_mode, target_dimensions_for_state, target_top_for_mode,
+    effective_mode, expanded_height_for_sessions, target_dimensions_for_mode,
+    target_dimensions_for_view, target_top_for_mode,
 };
 pub use hitboxes::{
-    MAX_SHELF_VISIBLE_ROWS, fill_anti_expanded_hitboxes, fill_audio_devices_hitboxes,
-    fill_compact_media_hitboxes, fill_interactive_hitboxes, fill_notice_hitboxes,
-    fill_shelf_hitboxes, fill_volume_hud_hitboxes, left_anti_pill_rect, pill_contains_dip,
-    settings_section_tops, shelf_contains_dip, shelf_pill_rect,
-    should_close_subview_on_header_click, should_collapse_expanded_on_blank_click,
-    should_collapse_shelf_on_header_click, timeline_ratio_for_x, timeline_seek_hit_bounds,
-    volume_seek_hit_bounds,
+    MAX_SHELF_VISIBLE_ROWS, fill_anti_expanded_hitboxes, fill_app_notification_hitboxes,
+    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_expanded_media_hitboxes,
+    fill_interactive_hitboxes, fill_notice_hitboxes, fill_shelf_hitboxes,
+    fill_volume_hud_hitboxes, left_anti_pill_rect, pill_contains_dip, settings_section_tops,
+    settings_slider_track_rect, shelf_contains_dip, shelf_pill_rect,
+    should_close_subview_on_header_click,
+    should_collapse_expanded_on_blank_click, should_collapse_shelf_on_header_click,
+    timeline_ratio_for_x, timeline_seek_hit_bounds, volume_seek_hit_bounds,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,6 +35,34 @@ pub enum DeviceHudCategory {
     Peripheral,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaSwitchMode {
+    #[default]
+    AutoFollow,
+    Manual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSessionSummary {
+    pub id: u64,
+    pub aumid: String,
+    pub source_app: String,
+    pub title: String,
+    pub is_playing: bool,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppNotificationItem {
+    pub db_id: i64,
+    pub aumid: String,
+    pub app_name: String,
+    pub title: String,
+    pub body: String,
+    pub accent_rgb: [u8; 3],
+    pub arrival_ticks: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandMode {
     Hidden,
@@ -40,6 +70,7 @@ pub enum IslandMode {
     Compact,
     Expanded,
     AntiExpanded,
+    AppNotification,
     Settings,
     AudioDevices,
     Notice,
@@ -74,6 +105,8 @@ pub enum UiAction {
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    SelectMediaSession(usize),
+    ToggleMediaSwitchMode,
     SeekTimeline,
     SeekVolume,
     ToggleVolumeMute,
@@ -82,6 +115,15 @@ pub enum UiAction {
     ToggleHudWheel,
     ToggleHudPower,
     ToggleHudDevice,
+    AppNotifOpen,
+    AppNotifNext,
+    AppNotifDismiss,
+    ChooseThemeImage,
+    ClearThemeImage,
+    ToggleThemeBg,
+    ToggleThemeAccent,
+    SeekThemeBlur,
+    SeekThemeDarkOverlay,
     FocusAntiWindow,
     DismissAnti,
     SelectSecondaryAnti,
@@ -226,7 +268,9 @@ pub struct MediaDisplayState {
     pub title: String,
     pub artist: String,
     pub source_app: String,
+    pub active_session_id: u64,
     pub timeline: TimelineState,
+    pub sessions: Vec<MediaSessionSummary>,
 }
 
 impl Default for MediaDisplayState {
@@ -237,12 +281,14 @@ impl Default for MediaDisplayState {
             title: String::from("Chưa có phương tiện đang phát"),
             artist: String::from("Mở nhạc trên trình duyệt hoặc ứng dụng phát"),
             source_app: String::new(),
+            active_session_id: 0,
             timeline: TimelineState::default(),
+            sessions: Vec::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub visible: bool,
     pub notch_collapse_after_4s: bool,
@@ -254,6 +300,14 @@ pub struct AppConfig {
     pub auto_hide_fullscreen: bool,
     pub visualizer_enabled: bool,
     pub anti_monitor_enabled: bool,
+    pub media_switch_mode: MediaSwitchMode,
+    pub notifications_enabled: bool,
+    pub disabled_notify_apps: Vec<String>,
+    pub custom_theme_file: Option<String>,
+    pub theme_bg_enabled: bool,
+    pub theme_accent_enabled: bool,
+    pub theme_blur_px: u8,
+    pub theme_dark_overlay_pct: u8,
     pub autostart: bool,
     pub monitor_index: usize,
 }
@@ -271,6 +325,14 @@ impl Default for AppConfig {
             auto_hide_fullscreen: true,
             visualizer_enabled: true,
             anti_monitor_enabled: true,
+            media_switch_mode: MediaSwitchMode::AutoFollow,
+            notifications_enabled: true,
+            disabled_notify_apps: Vec::new(),
+            custom_theme_file: None,
+            theme_bg_enabled: true,
+            theme_accent_enabled: true,
+            theme_blur_px: 14,
+            theme_dark_overlay_pct: 45,
             autostart: false,
             monitor_index: 0,
         }
@@ -279,7 +341,7 @@ impl Default for AppConfig {
 
 /// Kích thước cố định tối đa của bề mặt SwapChain (DIP) đủ chứa Dynamic Island căn giữa và File Shelf cạnh phải trên màn FHD.
 pub const MAX_SURFACE_WIDTH_DIP: f32 = 1040.0;
-pub const MAX_SURFACE_HEIGHT_DIP: f32 = 460.0;
+pub const MAX_SURFACE_HEIGHT_DIP: f32 = 676.0;
 pub const TOP_MARGIN_DIP: f32 = 6.0;
 pub const MAX_AUDIO_DEVICES_VISIBLE: usize = 5;
 
