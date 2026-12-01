@@ -571,6 +571,6 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
 
 ## Chốt bàn giao cuối phiên (Session Handoff)
 - **Trạng thái hiện tại:** Đã hoàn tất nâng cấp theo dõi đa Anti (`agy CLI` + `Antigravity IDE`) với viên chính ở giữa và viên phụ bên trái (`specs/dual-anti-left-pill/`), sửa lỗi bấm `Mở cửa sổ` (`Lỗi #022`) và tự phục hồi Mutex kẹt (`Lỗi #023`). Tiến trình `PID 14080` đang hiển thị trực tiếp trên Desktop `Default` của người dùng (`ANY_VISIBLE=True`); bản cài đặt tại `%LOCALAPPDATA%\Programs\WinDynamicIsland\win-dynamic-island.exe` là bản `1,122,816 bytes`, còn gói `dist/` chứa bản mới nhất `1,123,328 bytes` (đã thêm `acquire_or_recover_instance`).
-- **Lưu ý cho phiên tiếp theo:**
-  - Thư mục `target/` đang chứa kết quả build mới nhất; gói `dist/` đã đồng bộ đủ Portable, Setup và SHA-256.
-  - Toàn bộ thay đổi từ `v0.3.5` và `dual-anti-left-pill` chưa được commit/push lên `origin` nếu người dùng muốn phát hành thẻ mới trên GitHub.
+- **Lưu ý cho phiên tiếp theo (đã xác minh ngày 2026-12-01):**
+  - Thư mục `target/` hiện đã được dọn sạch; gói `dist/` đã đồng bộ đủ bản Portable (`win-dynamic-island.exe` `1,123,328 bytes`), bản Setup (`WinDynamicIsland-Setup.exe` `1,610,240 bytes`), `WinDynamicIsland-win64.zip` (`573,958 bytes`) và các tệp `.sha256`.
+  - Toàn bộ thay đổi đến `v0.3.5`, `dual-anti-left-pill` và các bản vá Lỗi #022–#024 đã được commit tại `8ede8a3` trên `main` và đẩy cùng tag `v0.3.5` lên `origin` (`## main...origin/main`).
