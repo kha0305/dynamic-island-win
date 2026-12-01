@@ -114,7 +114,7 @@ impl IslandRenderer {
                     self.draw_toggle_tile(
                         canvas,
                         hb.rect,
-                        "Gọn mép 4s",
+                        "Thu gọn sau 4s",
                         input.config.notch_collapse_after_4s,
                         &text_primary,
                         &sys_accent,

@@ -617,12 +617,27 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
     - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `636,142 bytes`.
   - Quét `EMOJI_HITS=0`.
 
+### Mục #043 — Lọc ký tự icon thừa ở popup Zalo (`Lỗi #028`), đổi nhãn `Thu gọn sau 4s` và phát hành `v0.3.7`
+- **Thời gian thực hiện:** 2026-12-01T16:54:00+07:00
+- **Phạm vi thay đổi:**
+  - [Cargo.toml](Cargo.toml) & [Cargo.lock](Cargo.lock): Nâng phiên bản phát hành lên **`0.3.7`**.
+  - [src/notifications.rs](src/notifications.rs): Bổ sung lọc phần tử UIA ở `read_uia_banner_texts` (loại bỏ text offscreen, kích thước rỗng, nằm trong `UIA_ButtonControlTypeId` nhỏ qua `ControlViewWalker`, ký tự icon PUA/ký hiệu đóng, hoặc glyph 1 ký tự ở góc trên phải / có thuộc tính `icon`/`close`/`btn`); đồng thời trong `parse_uia_toast_lines` cắt bỏ glyph 1 ký tự ASCII thừa ở cuối trên popup chat khi đã có nội dung chính (vẫn bảo toàn tin nhắn thật 1 ký tự) và bổ sung test tái hiện trong `parse_uia_toast_lines_handles_corewindow_and_chat_popups`.
+  - [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Đổi nhãn công tắc `ToggleNotchCollapse` trong `Settings` từ `"Gọn mép 4s"` sang `"Thu gọn sau 4s"`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **60/60** (`win-dynamic-island`, `0.45s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,265,664 bytes` (`VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,752,576 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `639,438 bytes`.
+  - Quét `EMOJI_HITS=0`.
+
 ## Bài học rút ra (`v0.3.6`)
-- **Đọc thông báo Windows 11 ở ứng dụng Win32 unpackaged:** `UserNotificationListener` từ chối hoạt động khi thiếu Package Identity (Sparse MSIX + chứng chỉ tin cậy); dùng `ReadDirectoryChangesW` kết hợp `winsqlite3.dll` trên bản sao snapshot giữ 100% Portable và `0% CPU` lúc chờ. Tuy nhiên cần kết hợp thêm `SetWinEventHook(EVENT_OBJECT_SHOW)` + `IUIAutomation` (khử trùng lặp theo nội dung) để bắt cả `<toast bannerOnly="true">`, các banner không lưu vào bảng `Notification`, và popup tự vẽ của các ứng dụng chat như Zalo/Telegram.
+- **Đọc thông báo Windows 11 ở ứng dụng Win32 unpackaged:** `UserNotificationListener` từ chối hoạt động khi thiếu Package Identity (Sparse MSIX + chứng chỉ tin cậy); dùng `ReadDirectoryChangesW` kết hợp `winsqlite3.dll` trên bản sao snapshot giữ 100% Portable và `0% CPU` lúc chờ. Tuy nhiên cần kết hợp thêm `SetWinEventHook(EVENT_OBJECT_SHOW)` + `IUIAutomation` (khử trùng lặp theo nội dung) để bắt cả `<toast bannerOnly="true">`, các banner không lưu vào bảng `Notification`, và popup tự vẽ của các ứng dụng chat như Zalo/Telegram; đồng thời phải lọc bỏ `UIA_TextControlTypeId` nằm trong nút đóng/icon font của popup Electron để tránh lọt ký tự thừa (như `"b"`).
 - **Tách kích thước hitbox và track thanh trượt:** Không trả chiều cao cả hàng (`30 DIP`) làm `track_rect` cho thanh trượt vì hàm vẽ sẽ tô đặc thanh ở chiều cao đó; giữ `track` mảnh `5 DIP` căn giữa theo trục Y và để `timeline_seek_hit_bounds` nới rộng vùng bắt chuột.
 
 ---
 
 ## Chốt bàn giao cuối phiên (Session Handoff)
-- **Trạng thái hiện tại:** Đã hoàn tất sửa lỗi thanh trượt & bổ sung bắt thông báo đa kênh, kiểm chứng đầy đủ và đóng gói bản `v0.3.6` mới nhất tại `dist\` (`win-dynamic-island.exe` `1,259,520 bytes`, `WinDynamicIsland-Setup.exe` `1,746,432 bytes`, `WinDynamicIsland-win64.zip` `636,142 bytes`), đã đồng bộ lên `origin/main` và tag `v0.3.6`.
-- **Lưu ý cho phiên tiếp theo:** Bản đang chạy trước đó (`PID 19860`, `1,224,192 bytes`) chưa tự ghi đè trong lúc build; người dùng chạy [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe) để cập nhật bản vừa sửa.
+- **Trạng thái hiện tại:** Đã hoàn tất sửa lỗi lọc ký tự thừa UIA popup Zalo (`Lỗi #028`), đổi nhãn `"Thu gọn sau 4s"` trong `Settings`, nâng phiên bản lên `v0.3.7`, kiểm chứng `cargo clippy` sạch, `60/60 + 1/1` tests đạt, đóng gói bản mới nhất tại `dist\` (`win-dynamic-island.exe` `1,265,664 bytes`, `WinDynamicIsland-Setup.exe` `1,752,576 bytes`, `WinDynamicIsland-win64.zip` `639,438 bytes`) và đẩy nhánh `main` kèm tag `v0.3.7` lên GitHub.
+- **Lưu ý cho phiên tiếp theo:** Nếu máy đang chạy bản cũ trước đó, người dùng chạy [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe) (hoặc mở `dist/win-dynamic-island.exe` qua Explorer để giữ `Medium IL`) để cập nhật lên `v0.3.7`.

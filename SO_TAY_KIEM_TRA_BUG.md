@@ -23,7 +23,7 @@
 ### C. Đối Chiếu Chuẩn Dự Án & Giao Diện
 - [x] **Không Emoji:** Đã kiểm tra toàn bộ mã nguồn Rust, giao diện, menu Tray, tài liệu không chứa ký tự emoji.
 - [x] **Tiếng Việt chuẩn xác & UTF-8:** Mọi chuỗi hiển thị trên Island và menu System Tray dùng tiếng Việt có dấu chuẩn xác, hiển thị qua DirectWrite với cắt ellipsis tự động.
-- [x] **Kiểm chứng thực tế:** Đã vượt qua `cargo clippy --locked --all-targets -- -D warnings`, **58/58** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`) tests `cargo test --locked`, `cargo build --release --locked` (`win-dynamic-island.exe` `1,217,536 bytes`, `WinDynamicIsland-Setup.exe` `1,704,448 bytes`, `WinDynamicIsland-win64.zip` `618,197 bytes`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`, `EMOJI_HITS=0`).
+- [x] **Kiểm chứng thực tế:** Đã vượt qua `cargo clippy --locked --all-targets -- -D warnings`, **60/60** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`) tests `cargo test --locked`, `cargo build --release --locked` (`win-dynamic-island.exe` `1,265,664 bytes`, `WinDynamicIsland-Setup.exe` `1,752,576 bytes`, `WinDynamicIsland-win64.zip` `639,438 bytes`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`, `EMOJI_HITS=0`).
 
 ---
 
@@ -213,3 +213,9 @@
   - Nếu thông báo đến khi đang mở `Settings`, hàng đợi giữ nguyên mà không tự bật lại khi bấm `Quay lại`.
 - **Cách sửa:** Bổ sung `SetWinEventHook(EVENT_OBJECT_SHOW)` + `wake_event` + `IUIAutomation::ElementFromHandle` (`TextControlTypeId`) kết hợp khử trùng lặp 6 giây tại [src/notifications.rs](src/notifications.rs), hỗ trợ kích hoạt cửa sổ ứng dụng theo đường dẫn `.exe` qua `focus_running_app_window_by_exe` tại [src/watcher.rs](src/watcher.rs), mở rộng `query_known_apps` lấy thêm `app:immersive` không phải tiến trình vỏ hệ thống, và tự hiển thị hàng đợi chưa đọc khi đóng `Settings` ở [src/window/input.rs](src/window/input.rs).
 - **Cách phòng tránh:** Kết hợp kênh đọc `wpndatabase.db` + kênh bắt banner `EVENT_OBJECT_SHOW` / UIAutomation và khử trùng lặp theo khóa chuẩn hóa; luôn kiểm tra cả `app:desktop` lẫn `app:immersive` khi lấy danh sách ứng dụng nhận thông báo.
+
+### Lỗi #028: Lọt ký tự icon font / nút thừa `"b"` vào dòng cuối thông báo UIA popup Zalo (`v0.3.6`)
+- **Hiện tượng lỗi:** Khi Zalo Desktop hiện popup tin nhắn (`宝卡` / `Ghh`), Dynamic Island hiển thị thừa dòng chữ `"b"` ở bên dưới nội dung chính (`"Ghh\nb"`).
+- **Nguyên nhân gốc rễ:** `read_uia_banner_texts` trong [src/notifications.rs](src/notifications.rs) thu thập mọi node `UIA_TextControlTypeId` trong popup (kể cả phần tử ẩn, ký tự icon font của nút đóng/điều khiển nằm trong `UIA_ButtonControlTypeId` hoặc ở góc nút nhỏ), sau đó `parse_uia_toast_lines` ghép toàn bộ các chuỗi sau `title` vào `body`.
+- **Cách sửa:** Tại [src/notifications.rs](src/notifications.rs), lọc bỏ node UIA offscreen, kích thước rỗng, nằm trong nút nhỏ (`has_compact_button_ancestor`), ký tự PUA (`is_pua_or_symbol_only`) hoặc glyph 1 ký tự ở vùng góc trên-phải/thuộc tính icon (`is_uia_icon_or_hidden_text`); đồng thời trong `parse_uia_toast_lines` loại bỏ các glyph ASCII đơn lẻ ở cuối khi đã có nội dung chính trên popup chat (`allow_chat_generic_fallback`), vẫn giữ nguyên tin nhắn thật chỉ có 1 ký tự; bổ sung ca kiểm thử trong `parse_uia_toast_lines_handles_corewindow_and_chat_popups`.
+- **Cách phòng tránh:** Khi đọc cây UIA từ cửa sổ Electron/Chromium tự vẽ popup, luôn lọc theo cây cha (`ControlViewWalker`) để loại nút/icon nhỏ và không ghép mù quáng các ký tự glyph đơn lẻ ở cuối vào nội dung tin nhắn.

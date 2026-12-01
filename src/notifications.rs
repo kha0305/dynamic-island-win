@@ -36,8 +36,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, HWINEVENTHOOK, IUIAutomation, SetWinEventHook, TreeScope_Descendants,
-    UIA_ControlTypePropertyId, UIA_TextControlTypeId, UnhookWinEvent,
+    CUIAutomation, HWINEVENTHOOK, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
+    SetWinEventHook, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_TextControlTypeId, UnhookWinEvent,
 };
 use windows::Win32::UI::Shell::{
     AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItemImageFactory,
@@ -848,6 +849,81 @@ fn is_recently_seen(cache: &mut Vec<(String, Instant)>, a: &str, b: &str) -> boo
     cache.iter().any(|(k, _)| k == &key)
 }
 
+fn is_pua_or_symbol_only(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| {
+            ('\u{E000}'..='\u{F8FF}').contains(&c)
+                || ('\u{F0000}'..='\u{10FFFF}').contains(&c)
+                || matches!(c, '×' | '✕' | '✖' | '•' | '·' | '—')
+        })
+}
+
+fn is_single_ascii_glyph(s: &str) -> bool {
+    let mut chars = s.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_alphabetic() || c.is_ascii_punctuation())
+}
+
+fn has_icon_attribute(el: &IUIAutomationElement) -> bool {
+    let has_kw = |raw: windows::core::Result<windows::core::BSTR>| {
+        raw.ok().is_some_and(|b| {
+            let l = b.to_string().to_ascii_lowercase();
+            l.contains("icon") || l.contains("close") || l.contains("btn") || l.contains("button")
+        })
+    };
+    unsafe { has_kw(el.CurrentClassName()) || has_kw(el.CurrentAutomationId()) }
+}
+
+fn has_compact_button_ancestor(
+    walker: Option<&IUIAutomationTreeWalker>,
+    el: &IUIAutomationElement,
+    char_len: usize,
+) -> bool {
+    let Some(w) = walker else { return false };
+    let mut cur = el.clone();
+    for _ in 0..3 {
+        let Ok(parent) = (unsafe { w.GetParentElement(&cur) }) else { break };
+        if unsafe { parent.CurrentControlType() }.ok() == Some(UIA_ButtonControlTypeId) {
+            let small_btn = unsafe { parent.CurrentBoundingRectangle() }
+                .is_ok_and(|r| (r.right - r.left) <= 96 && (r.bottom - r.top) <= 64);
+            if char_len <= 4 || small_btn {
+                return true;
+            }
+        }
+        cur = parent;
+    }
+    false
+}
+
+fn is_uia_icon_or_hidden_text(
+    walker: Option<&IUIAutomationTreeWalker>,
+    el: &IUIAutomationElement,
+    win_rect: RECT,
+    clean: &str,
+) -> bool {
+    if clean.is_empty() || is_pua_or_symbol_only(clean) {
+        return true;
+    }
+    if unsafe { el.CurrentIsOffscreen() }.is_ok_and(|b| b.as_bool()) {
+        return true;
+    }
+    let Ok(rc) = (unsafe { el.CurrentBoundingRectangle() }) else {
+        return has_compact_button_ancestor(walker, el, clean.chars().count());
+    };
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return true;
+    }
+    let char_len = clean.chars().count();
+    if has_compact_button_ancestor(walker, el, char_len) {
+        return true;
+    }
+    char_len == 1
+        && ((rc.right - rc.left <= 30
+            && rc.bottom - rc.top <= 30
+            && rc.left >= (win_rect.left + win_rect.right) / 2
+            && rc.bottom <= win_rect.top + 60)
+            || has_icon_attribute(el))
+}
+
 fn read_uia_banner_texts(
     uia: Option<&IUIAutomation>,
     hwnd: HWND,
@@ -869,22 +945,45 @@ fn read_uia_banner_texts(
     let Ok(arr) = (unsafe { root.FindAll(TreeScope_Descendants, &cond) }) else {
         return (win_name, Vec::new());
     };
+    let mut win_rect = RECT::default();
+    let _ = unsafe { GetWindowRect(hwnd, &mut win_rect) };
+    let walker = unsafe { auto.ControlViewWalker() }.ok();
     let count = unsafe { arr.Length() }.unwrap_or(0).min(24);
     let mut lines = Vec::new();
     for i in 0..count {
-        let Ok(el) = (unsafe { arr.GetElement(i) }) else {
-            continue;
-        };
-        let Ok(bstr) = (unsafe { el.CurrentName() }) else {
-            continue;
-        };
-        let text = bstr.to_string();
-        let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !clean.is_empty() && !lines.iter().any(|prev: &String| prev == &clean) {
+        let Ok(el) = (unsafe { arr.GetElement(i) }) else { continue };
+        let Ok(bstr) = (unsafe { el.CurrentName() }) else { continue };
+        let clean = bstr.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+        if !is_uia_icon_or_hidden_text(walker.as_ref(), &el, win_rect, &clean)
+            && !lines.iter().any(|prev: &String| prev == &clean)
+        {
             lines.push(clean);
         }
     }
     (win_name, lines)
+}
+
+fn is_uia_noise_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    line.is_empty()
+        || is_pua_or_symbol_only(line)
+        || matches!(
+            lower.as_str(),
+            "new notification"
+                | "thông báo mới"
+                | "thong bao moi"
+                | "close"
+                | "dismiss"
+                | "settings"
+                | "đóng"
+                | "bỏ qua"
+                | "cài đặt"
+                | "now"
+                | "vừa xong"
+                | "clear notification"
+                | "send"
+                | "gửi"
+        )
 }
 
 pub fn parse_uia_toast_lines(
@@ -901,33 +1000,11 @@ pub fn parse_uia_toast_lines(
         return None;
     }
 
-    let mut filtered: Vec<String> = Vec::new();
-    for line in text_lines {
-        let t = line.trim();
-        let lower = t.to_ascii_lowercase();
-        if t.is_empty()
-            || matches!(
-                lower.as_str(),
-                "new notification"
-                    | "thông báo mới"
-                    | "thong bao moi"
-                    | "close"
-                    | "dismiss"
-                    | "settings"
-                    | "đóng"
-                    | "bỏ qua"
-                    | "cài đặt"
-                    | "now"
-                    | "vừa xong"
-                    | "clear notification"
-                    | "send"
-                    | "gửi"
-            )
-        {
-            continue;
-        }
-        filtered.push(t.to_string());
-    }
+    let filtered: Vec<String> = text_lines
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|t| !is_uia_noise_line(t))
+        .collect();
 
     let hint_trimmed = app_hint.trim();
     if !hint_trimmed.is_empty() {
@@ -941,8 +1018,14 @@ pub fn parse_uia_toast_lines(
         }
         if filtered.len() > idx {
             let title = filtered[idx].clone();
-            let body = if filtered.len() > idx + 1 {
-                filtered[idx + 1..].join("\n")
+            let mut end = filtered.len();
+            if allow_chat_generic_fallback {
+                while end > idx + 2 && is_single_ascii_glyph(&filtered[end - 1]) {
+                    end -= 1;
+                }
+            }
+            let body = if end > idx + 1 {
+                filtered[idx + 1..end].join("\n")
             } else {
                 String::new()
             };
@@ -1854,6 +1937,29 @@ mod tests {
                 String::from("Zalo"),
                 String::from("Có tin nhắn / thông báo mới"),
                 String::from("Bấm để mở ứng dụng")
+            ))
+        );
+        let zalo_with_icon_glyph = vec![
+            String::from("Zalo"),
+            String::from("宝卡"),
+            String::from("Ghh"),
+            String::from("b"),
+        ];
+        assert_eq!(
+            parse_uia_toast_lines("Zalo", "Zalo", &zalo_with_icon_glyph, true),
+            Some((
+                String::from("Zalo"),
+                String::from("宝卡"),
+                String::from("Ghh")
+            ))
+        );
+        let zalo_single_char_msg = vec![String::from("Zalo"), String::from("宝卡"), String::from("b")];
+        assert_eq!(
+            parse_uia_toast_lines("Zalo", "Zalo", &zalo_single_char_msg, true),
+            Some((
+                String::from("Zalo"),
+                String::from("宝卡"),
+                String::from("b")
             ))
         );
         assert_eq!(parse_uia_toast_lines("", "Start", &lines, false), None);
