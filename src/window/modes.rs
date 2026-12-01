@@ -72,7 +72,7 @@ impl WindowController {
         {
             return None;
         }
-        left_anti_pill_rect(pill, self.current_effective_mode())
+        secondary_anti_pill_rect(pill, self.current_effective_mode(), self.config.shelf_position)
     }
 
     pub(super) fn is_anti_spinner_active(&self) -> bool {
@@ -251,6 +251,7 @@ impl WindowController {
         }
         self.update_vsync_activity();
         self.sync_timeline_timer();
+        self.render_settings_window_if_open();
     }
 
     pub(super) fn request_smooth_render(&mut self) {
@@ -302,8 +303,7 @@ impl WindowController {
             self.anti_spinner_phase = (self.anti_spinner_phase + 0.34) % std::f32::consts::TAU;
         }
 
-        let is_dragging =
-            self.dragging_timeline || self.dragging_volume || self.dragging_theme_slider.is_some();
+        let is_dragging = self.dragging_timeline || self.dragging_volume;
         let should_render = still_animating
             || was_animating
             || (is_dragging && self.drag_render_dirty)
@@ -340,7 +340,6 @@ impl WindowController {
         let ticker_mode = if self.animator.is_animating()
             || self.dragging_timeline
             || self.dragging_volume
-            || self.dragging_theme_slider.is_some()
         {
                 TickerMode::VSync
             } else if vis_active || self.is_anti_spinner_active() {
@@ -357,13 +356,32 @@ impl WindowController {
         self.shelf.drag_hover || self.shelf_auto_opened_by_drag
     }
 
+    pub(super) fn should_show_shelf(&self) -> bool {
+        self.config.visible
+            && !self.fullscreen_active
+            && self.config.shelf_enabled
+            && (!self.config.shelf_auto_hide_empty
+                || self.shelf.open
+                || self.shelf.drag_hover
+                || !self.shelf.items.is_empty())
+    }
+
     pub(super) fn active_drag_bridge_rect(&self, pill: PillRectDip) -> Option<PillRectDip> {
         if !self.is_shelf_drag_active() {
             return None;
         }
         let sr = self.active_shelf_rect(pill)?;
-        let bridge_left = (pill.left + pill.width - 2.0).max(0.0);
-        let bridge_right = (sr.left + 2.0).min(MAX_SURFACE_WIDTH_DIP);
+        let (bridge_left, bridge_right) = if sr.left >= pill.left + pill.width {
+            (
+                (pill.left + pill.width - 2.0).max(0.0),
+                (sr.left + 2.0).min(MAX_SURFACE_WIDTH_DIP),
+            )
+        } else {
+            (
+                (sr.left + sr.width - 2.0).max(0.0),
+                (pill.left + 2.0).min(MAX_SURFACE_WIDTH_DIP),
+            )
+        };
         if bridge_right <= bridge_left {
             return None;
         }
@@ -379,14 +397,15 @@ impl WindowController {
     }
 
     pub(super) fn active_shelf_rect(&self, pill: PillRectDip) -> Option<PillRectDip> {
-        if !self.config.visible || self.fullscreen_active {
+        if !self.should_show_shelf() {
             return None;
         }
-        shelf_pill_rect(
+        shelf_pill_rect_with_position(
             pill,
             self.current_effective_mode(),
             self.shelf.open,
             self.shelf.items.len(),
+            self.config.shelf_position,
         )
     }
 
@@ -403,7 +422,6 @@ impl WindowController {
         } else {
             mode
         };
-        let mon_label = self.active_monitor().short_label.clone();
         let notice_view = self.active_notice.as_ref().map(ActiveNotice::as_view);
         let anti_snap = if matches!(
             display_mode,
@@ -418,8 +436,7 @@ impl WindowController {
         } else {
             None
         };
-        let shelf_visible = self.config.visible
-            && !self.fullscreen_active
+        let shelf_visible = self.should_show_shelf()
             && matches!(
                 display_mode,
                 IslandMode::Slim | IslandMode::Compact | IslandMode::Expanded
@@ -460,7 +477,6 @@ impl WindowController {
             } else {
                 None
             },
-            monitor_label: &mon_label,
             visualizer_phase: self.visualizer_phase,
             audio_devices: &self.audio_devices,
             audio_device_scroll: self.audio_device_scroll,
@@ -473,13 +489,8 @@ impl WindowController {
             } else {
                 None
             },
-            available_update_tag: self
-                .available_update
-                .as_ref()
-                .map(|r| r.version_tag.as_str()),
             anti: anti_snap.as_ref(),
             anti_secondary: anti_secondary.as_ref(),
-            anti_hooks_installed: self.anti_hooks_installed,
             anti_spinner_phase: self.anti_spinner_phase,
             app_notification: active_notif,
             app_notif_index: self.app_notif_index,
@@ -708,9 +719,6 @@ impl WindowController {
             if self.requested_mode == IslandMode::Slim {
                 self.requested_mode = IslandMode::Compact;
             }
-            if self.settings_return_mode == IslandMode::Slim {
-                self.settings_return_mode = IslandMode::Compact;
-            }
             if self.audio_devices_return_mode == IslandMode::Slim {
                 self.audio_devices_return_mode = IslandMode::Compact;
             }
@@ -727,7 +735,6 @@ impl WindowController {
                     self.collapsed_rest_mode()
                 }
             }
-            IslandMode::Settings => IslandMode::Settings,
             _ => self.collapsed_rest_mode(),
         }
     }

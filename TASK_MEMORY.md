@@ -27,19 +27,21 @@
 | Thành phần | Đường dẫn | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- |
 | Luật riêng dự án | `GEMINI.md` | HOÀN TẤT | Kế thừa `global_rules.md` + ràng buộc Win32/Rust |
-| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi Mục #001–#042 gồm `v0.3.6` (Multi-session GSMTC, Thông báo đa kênh DB+UIA, Theme ảnh + 4 tùy chỉnh) |
-| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã đối chiếu toàn bộ checklist (`60/60` + `1/1`) và ghi nhận Lỗi #001–#027 |
-| Đặc tả tính năng | `specs/v036-multi-media-notif-theme/spec.md` | ĐÃ CHỐT | Đã hoàn tất đặc tả và nghiệm thu bản build `v0.3.6` |
-| Kế hoạch & Công việc | `specs/v036-multi-media-notif-theme/{plan,tasks}.md` | HOÀN TẤT | Đã hoàn thành toàn bộ đầu việc `T1`–`T6` |
-| Mã nguồn & CI/CD | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs`, `.github/workflows/release.yml` | ĐÃ PHÁT HÀNH | `clippy --locked` sạch, `60/60` + `1/1` tests đạt, `dist/` có Setup (`1,746,432 bytes`) và Portable (`1,259,520 bytes` / `.zip` `636,142 bytes`) |
+| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi `Mục #001–#053` đến bản phát hành `v0.4.0` |
+| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã ghi `Lỗi #001–#035` và đối chiếu trước khi giao (`63/63` + `1/1`) |
+| Đặc tả tính năng | `specs/detached-settings-window/spec.md`, `specs/file-shelf-settings/spec.md` | ĐÃ PHÁT HÀNH | Đặc tả cửa sổ Cài đặt độc lập & Tab Khay tệp + Đếm thư mục (`v0.4.0`) |
+| Kế hoạch & Công việc | `specs/detached-settings-window/{plan,tasks}.md`, `specs/file-shelf-settings/plan.md` | HOÀN TẤT `v0.4.0` | Đã hoàn tất triển khai, sửa bug toàn diện và phát hành `v0.4.0` |
+| Mã nguồn & Bản dựng | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs`, `dist/` | ĐÃ PHÁT HÀNH `v0.4.0` | `clippy --locked` (`0` cảnh báo), `63/63` + `1/1` tests đạt; `dist/win-dynamic-island.exe` `1,406,976 bytes`, `dist/WinDynamicIsland-Setup.exe` `1,893,888 bytes`, `dist/WinDynamicIsland-win64.zip` `702,045 bytes` |
 
 ---
 
-## 4. Các quyết định đã chốt và bước tiếp theo (`v0.3.0`)
-1. **Kiến trúc đã chốt (`v0.3.0`):** Thuần Rust Native (`Win32` + `OleInitialize`/`IDropTarget`/`IDropSource`/`IDataObject` + `ReadDirectoryChangesW` + `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows::UI::Composition HostBackdropBrush` 2 lớp cho Dynamic & Shelf + `CompositionDrawingSurface` + `Direct2D`/`DirectWrite`/`WIC`/`GSMTC`/`WASAPI`/`IPolicyConfig`/`WinHTTP`) với `[profile.release]` `lto = true`, `panic = "abort"`.
-2. **Phạm vi đã hoàn thành (`v0.3.0`):**
-   - **Tối ưu & tách module:** Phân rã `src/hud/`, `src/state/`, `src/renderer/`, `src/window/`, tách `src/json_mini.rs`, lọc feature `Cargo.toml`.
-   - **Theo dõi Anti (`src/anti.rs`, `src/renderer/anti_view.rs`):** Theo dõi đủ 10 trạng thái cho cả `agy CLI`, `Anti IDE` và `Anti app` thông qua 1 tệp chung `%LOCALAPPDATA%\WinDynamicIsland\anti-progress.json` + cổng `--anti-hook <EVENT>` + `ReadDirectoryChangesW` (`0% CPU` khi rảnh), tự ẩn khi focus cửa sổ Anti và hiện ưu tiên kèm vòng xoay 6 chấm khi chuyển sang app khác.
-   - **File Shelf (`src/shelf.rs`, `src/renderer/shelf_view.rs`):** Khay tệp gắn ngay bên phải Dynamic Island trên màn hình FHD (`MAX_SURFACE_WIDTH_DIP = 1040.0`, hợp vùng xuyên chuột `CombineRgn(RGN_OR)`), kéo thả OLE hai chiều (`CF_HDROP`), tickbox từng dòng + `"Chọn tất cả"`, ẩn nút xóa khi `selected == 0` và chỉ hiện `Delete All` khi `selected >= 1` (chỉ dọn danh sách khay, giữ nguyên tệp gốc trên đĩa).
-3. **Hiện trạng vận hành & lưu ý phiên sau:** Đã đồng bộ gói `v0.3.0` vào `dist\` (không theo dõi Git vì nằm trong `.gitignore`) và xóa sạch `target\`. Phiên tiếp theo lần đầu chạy `cargo` sẽ build lại từ đầu; nếu muốn chạy thử file trong `target\`, cần thoát tiến trình đang chạy từ `dist\win-dynamic-island.exe` trước.
-4. **Hướng mở rộng tiếp theo (sau `v0.3.0`):** Có thể bổ sung Pomodoro mini, theo dõi tài nguyên gọn hoặc tác vụ nhanh theo yêu cầu người dùng.
+## 4. Trạng thái hiện tại & Việc cần làm tiếp theo
+1. **Những gì đã hoàn tất ở bản phát hành `v0.4.0` (`Mục #044–#053`):**
+   - Tách cửa sổ Cài đặt Liquid Glass độc lập (`SW_SHOWNORMAL`, `1040 x 680` DIP, `Esc`/`X`/chuột phải bật-tắt nhanh) với **7 tab**: `Hiển thị`, `HUD & Âm thanh`, `Thông báo`, `Khay tệp`, `Theme ảnh`, `Anti & Hệ thống`, `Cập nhật`.
+   - **Icon app, Thông báo & Anti:** Icon thật ở tiêu đề Cài đặt; nạp icon + tên thật từ `IShellItem` (`SIGDN_NORMALDISPLAY`); nút `Quét app trên máy` (`160` app); khu xem trước đủ 10 trạng thái Anti cho 3 nguồn (`agy CLI`, `Anti IDE`, `Anti App`).
+   - **Theme ảnh nâng cao:** Nạp `1024px`, làm mờ `O(w * h)`, cắt/thu phóng `25%..=250%`, phủ kín góc bo tròn, đồng bộ nền & màu nhấn cửa sổ Cài đặt, vùng kéo thanh trượt toàn chiều cao hàng + lăn chuột chỉnh tinh.
+   - **Tối ưu hiệu năng (`Mục #051`):** `text_cache` `128` LRU, chia sẻ GPU bitmap khi `theme_blur_px == 0` + `preview <= 320px`, bỏ tính lặp hitbox thanh trượt, trì hoãn trích xuất icon hàng loạt lúc khởi động, cache `ID2D1RoundedRectangleGeometry`.
+   - **Khay tệp nâng cao (`Mục #052`):** Đếm đệ quy số tệp + tổng dung lượng thư mục trên luồng nền (`"Đang đếm..."` -> `"{N} tệp · {dung lượng}"`, ngưỡng `10.000+`, bỏ qua symlink/reparse point) với khung nới rộng `336 x 36 DIP/hàng` và tab `Khay tệp` 8 tùy chọn (`Bật`, `Tự ẩn khi trống`, `Bên phải / Bên trái` tự dời Anti phụ đối diện, `Đồng bộ nền Theme`, `Nhấp đúp mở tệp`, `Tự đóng sau khi kéo ra`, `Tự dọn mục đã kéo ra`, `Dọn khay khi thoát app`).
+   - **Rà soát bug & An toàn thoát (`Mục #053`):** Sửa triệt để lỗi COM test `Lỗi #034` và nguy cơ Use-After-Free khi thoát từ Cài đặt/Tray `Lỗi #035` (hoãn `DestroyWindow` sang `WM_CLOSE` ngoài borrow `&mut WindowController`).
+2. **Trạng thái Git & Release:**
+   - Đã commit, push nhánh `main` và đẩy tag `v0.4.0` lên GitHub để CI `.github/workflows/release.yml` tự build và phát hành bản chính thức.

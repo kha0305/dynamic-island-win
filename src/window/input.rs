@@ -4,7 +4,6 @@ impl WindowController {
     pub(super) fn reset_pointer_and_drag_state(&mut self) -> bool {
         let was_capturing = self.dragging_timeline
             || self.dragging_volume
-            || self.dragging_theme_slider.is_some()
             || self.shelf_drag_candidate.is_some();
         self.cancel_shelf_drag_leave();
         self.shelf.drag_hover = false;
@@ -18,7 +17,6 @@ impl WindowController {
         self.timeline_drag_ratio = None;
         self.dragging_volume = false;
         self.volume_drag_ratio = None;
-        self.dragging_theme_slider = None;
         self.shelf_drag_candidate = None;
         self.drag_render_dirty = false;
         self.wheel_accum.reset();
@@ -60,7 +58,6 @@ impl WindowController {
         if self.mouse_tracked
             && !self.dragging_timeline
             && !self.dragging_volume
-            && self.dragging_theme_slider.is_none()
             && self.shelf_drag_candidate.is_none()
             && !self.is_cursor_actually_over_pill()
         {
@@ -118,7 +115,7 @@ impl WindowController {
         }
         matches!(
             self.requested_mode,
-            IslandMode::Settings | IslandMode::AudioDevices | IslandMode::AntiExpanded
+            IslandMode::AudioDevices | IslandMode::AntiExpanded
         ) && should_close_subview_on_header_click(pill, (x_dip, y_dip), (x_dip, y_dip))
     }
 
@@ -205,18 +202,6 @@ impl WindowController {
             .map(|hb| hb.rect)
     }
 
-    pub(super) fn theme_slider_track_rect(&mut self, slider: ThemeSliderDrag) -> Option<UiRectDip> {
-        if self.current_effective_mode() != IslandMode::Settings {
-            return None;
-        }
-        let pill = self.animator.current_pill();
-        fill_interactive_hitboxes(pill, IslandMode::Settings, &mut self.hitbox_scratch);
-        self.hitbox_scratch
-            .iter()
-            .find(|hb| hb.action == slider.action())
-            .map(|hb| settings_slider_track_rect(hb.rect))
-    }
-
     pub(super) fn apply_theme_slider_ratio(&mut self, slider: ThemeSliderDrag, ratio: f32) -> bool {
         let clamped = ratio.clamp(0.0, 1.0);
         match slider {
@@ -235,6 +220,31 @@ impl WindowController {
                     return false;
                 }
                 self.config.theme_dark_overlay_pct = next;
+                true
+            }
+            ThemeSliderDrag::FocusX => {
+                let next = (clamped * 100.0).round() as u8;
+                if self.config.theme_focus_x == next {
+                    return false;
+                }
+                self.config.theme_focus_x = next;
+                true
+            }
+            ThemeSliderDrag::FocusY => {
+                let next = (clamped * 100.0).round() as u8;
+                if self.config.theme_focus_y == next {
+                    return false;
+                }
+                self.config.theme_focus_y = next;
+                true
+            }
+            ThemeSliderDrag::Zoom => {
+                let next = (25.0 + clamped * 225.0).round() as u8;
+                let next = next.clamp(25, 250);
+                if self.config.theme_zoom_pct == next {
+                    return false;
+                }
+                self.config.theme_zoom_pct = next;
                 true
             }
         }
@@ -318,7 +328,6 @@ impl WindowController {
             || matches!(
                 self.requested_mode,
                 IslandMode::Expanded
-                    | IslandMode::Settings
                     | IslandMode::AudioDevices
                     | IslandMode::Notice
             )
@@ -441,26 +450,6 @@ impl WindowController {
             return CaptureChange::Acquire;
         }
 
-        if self.current_effective_mode() == IslandMode::Settings {
-            for slider in [ThemeSliderDrag::Blur, ThemeSliderDrag::DarkOverlay] {
-                if let Some(track) = self.theme_slider_track_rect(slider)
-                    && timeline_seek_hit_bounds(track).contains(x_dip, y_dip)
-                {
-                    let ratio = timeline_ratio_for_x(track, x_dip);
-                    self.dragging_theme_slider = Some(slider);
-                    self.drag_render_dirty = false;
-                    self.hovered_action = Some(slider.action());
-                    let _ = self.apply_theme_slider_ratio(slider, ratio);
-                    unsafe {
-                        SetCursor(Some(self.cursor_hand));
-                    }
-                    self.update_vsync_activity();
-                    self.render_current_frame();
-                    return CaptureChange::Acquire;
-                }
-            }
-        }
-
         self.pressed_action = self.hit_test_action(x_dip, y_dip);
         CaptureChange::None
     }
@@ -505,20 +494,6 @@ impl WindowController {
                     unsafe {
                         SetCursor(Some(self.cursor_hand));
                     }
-                    self.request_smooth_render();
-                }
-            }
-            return None;
-        }
-
-        if let Some(slider) = self.dragging_theme_slider {
-            if let Some(track) = self.theme_slider_track_rect(slider) {
-                let ratio = timeline_ratio_for_x(track, x_dip);
-                self.hovered_action = Some(slider.action());
-                unsafe {
-                    SetCursor(Some(self.cursor_hand));
-                }
-                if self.apply_theme_slider_ratio(slider, ratio) {
                     self.request_smooth_render();
                 }
             }
@@ -592,24 +567,75 @@ impl WindowController {
         None
     }
 
-    pub(super) fn finish_shelf_drag_out(&mut self) {
-        let pointer_inside = self.is_cursor_actually_over_pill();
-        self.finish_shelf_drag_out_with_presence(pointer_inside);
+    pub(super) fn handle_left_double_click(&mut self, lparam: LPARAM) -> Option<PathBuf> {
+        if !self.config.shelf_enabled || !self.config.shelf_double_click_open || !self.shelf.open {
+            return None;
+        }
+        let (x_dip, y_dip) = self.client_dip_from_lparam(lparam);
+        let pill = self.animator.current_pill();
+        let over_shelf = self
+            .active_shelf_rect(pill)
+            .is_some_and(|sr| shelf_contains_dip(sr, x_dip, y_dip, 2.0));
+        if !over_shelf {
+            return None;
+        }
+        if let Some(UiAction::ShelfDragItem(idx)) = self.hit_test_action(x_dip, y_dip) {
+            self.shelf_drag_candidate = None;
+            self.pressed_action = None;
+            return self.shelf.items.get(idx).map(|item| item.path.clone());
+        }
+        None
     }
 
+    pub(super) fn finish_shelf_drag_out_outcome(&mut self, dragged_paths: &[PathBuf], dropped_ok: bool) {
+        let pointer_inside = self.is_cursor_actually_over_pill();
+        self.finish_shelf_drag_out_outcome_with_presence(dragged_paths, dropped_ok, pointer_inside);
+    }
+
+    #[cfg(test)]
     pub(super) fn finish_shelf_drag_out_with_presence(&mut self, pointer_inside: bool) {
+        self.finish_shelf_drag_out_outcome_with_presence(&[], false, pointer_inside);
+    }
+
+    pub(super) fn finish_shelf_drag_out_outcome_with_presence(
+        &mut self,
+        dragged_paths: &[PathBuf],
+        dropped_ok: bool,
+        pointer_inside: bool,
+    ) {
         self.shelf_drag_candidate = None;
         self.pressed_action = None;
         self.pointer_down_pos = None;
         self.hovered_header = false;
-        if pointer_inside {
+        let mut layout_changed = false;
+        if dropped_ok
+            && self.config.shelf_auto_clear_after_drag
+            && !dragged_paths.is_empty()
+            && self.shelf.remove_paths(dragged_paths) > 0
+        {
+            save_shelf_state(&self.shelf);
+            layout_changed = true;
+        }
+        if dropped_ok && self.config.shelf_auto_close_after_drag && self.shelf.open {
+            self.shelf.open = false;
+            self.shelf_auto_opened_by_drag = false;
+            layout_changed = true;
+        }
+        if pointer_inside && !layout_changed {
             self.mouse_tracked = false;
             self.hovered_action = None;
             self.render_current_frame();
         } else {
             let had_hover = self.hovered_action.is_some();
-            self.handle_mouse_leave();
-            if !had_hover {
+            if !pointer_inside {
+                self.handle_mouse_leave();
+            } else {
+                self.mouse_tracked = false;
+                self.hovered_action = None;
+            }
+            if layout_changed {
+                self.apply_target_and_render();
+            } else if !had_hover {
                 self.render_current_frame();
             }
         }
@@ -618,7 +644,6 @@ impl WindowController {
     pub(super) fn handle_mouse_leave(&mut self) {
         if self.dragging_timeline
             || self.dragging_volume
-            || self.dragging_theme_slider.is_some()
             || self.shelf_drag_candidate.is_some()
         {
             return;
@@ -677,10 +702,8 @@ impl WindowController {
     }
 
     pub(super) fn handle_capture_changed(&mut self) {
-        let had_theme_slider = self.dragging_theme_slider.take().is_some();
         if !self.dragging_timeline
             && !self.dragging_volume
-            && !had_theme_slider
             && self.shelf_drag_candidate.is_none()
         {
             return;
@@ -696,9 +719,6 @@ impl WindowController {
         self.pressed_action = None;
         self.mouse_tracked = false;
         self.hovered_action = None;
-        if had_theme_slider {
-            save_config(&self.config);
-        }
         if was_hud {
             self.schedule_hud_expire();
         } else if self.requested_mode == IslandMode::Expanded {
@@ -742,26 +762,6 @@ impl WindowController {
                 self.hovered_action = None;
             }
             self.schedule_hud_expire();
-            self.update_vsync_activity();
-            self.render_current_frame();
-            return LeftUpOutcome::release(inside_pill);
-        }
-
-        if let Some(slider) = self.dragging_theme_slider.take() {
-            self.drag_render_dirty = false;
-            if let Some(track) = self.theme_slider_track_rect(slider) {
-                let ratio = timeline_ratio_for_x(track, x_dip);
-                let _ = self.apply_theme_slider_ratio(slider, ratio);
-            }
-            save_config(&self.config);
-            let pill = self.animator.current_pill();
-            let inside_pill = pill_contains_dip(pill, x_dip, y_dip, 0.0);
-            self.mouse_tracked = false;
-            self.hovered_action = if inside_pill {
-                self.hit_test_action(x_dip, y_dip)
-            } else {
-                None
-            };
             self.update_vsync_activity();
             self.render_current_frame();
             return LeftUpOutcome::release(inside_pill);
@@ -877,7 +877,7 @@ impl WindowController {
 
         if matches!(
             self.requested_mode,
-            IslandMode::Settings | IslandMode::AudioDevices | IslandMode::AntiExpanded
+            IslandMode::AudioDevices | IslandMode::AntiExpanded
         ) {
             if should_close_subview_on_header_click(pill, click_down, (x_dip, y_dip)) {
                 self.hovered_header = false;
@@ -920,7 +920,6 @@ impl WindowController {
                 self.collapsed_rest_mode()
             }
             IslandMode::AppNotification => IslandMode::AppNotification,
-            IslandMode::Settings => IslandMode::Settings,
             IslandMode::AudioDevices => IslandMode::AudioDevices,
             IslandMode::Notice => IslandMode::Notice,
             IslandMode::Hidden => IslandMode::Slim,
@@ -970,44 +969,37 @@ impl WindowController {
     pub(super) fn handle_right_click(&mut self) {
         self.clear_hud_state_quiet();
         self.cancel_compact_to_notch();
-        if self.requested_mode == IslandMode::Settings {
-            let next = self.normalized_subview_return_mode(self.settings_return_mode);
-            self.apply_return_mode(next);
-        } else {
-            self.cancel_auto_collapse();
-            self.settings_return_mode = match self.requested_mode {
-                IslandMode::Expanded => IslandMode::Expanded,
-                IslandMode::AntiExpanded => IslandMode::AntiExpanded,
-                IslandMode::AudioDevices => {
-                    self.normalized_subview_return_mode(self.audio_devices_return_mode)
-                }
-                _ => self.collapsed_rest_mode(),
-            };
-            self.requested_mode = IslandMode::Settings;
-            self.anti_hooks_installed = are_anti_hooks_installed();
-        }
         self.hovered_action = None;
-        self.apply_target_and_render();
+        self.toggle_settings_window();
     }
 
     pub(super) fn execute_ui_action(&mut self, action: UiAction) {
         match action {
             UiAction::OpenSettings => {
-                self.clear_hud_state_quiet();
-                self.dismiss_notice_state_quiet();
-                self.cancel_compact_to_notch();
-                self.cancel_auto_collapse();
-                self.settings_return_mode = match self.requested_mode {
-                    IslandMode::Expanded => IslandMode::Expanded,
-                    IslandMode::AntiExpanded => IslandMode::AntiExpanded,
-                    IslandMode::AudioDevices => {
-                        self.normalized_subview_return_mode(self.audio_devices_return_mode)
-                    }
-                    _ => self.collapsed_rest_mode(),
-                };
-                self.hovered_action = None;
-                self.anti_hooks_installed = are_anti_hooks_installed();
-                self.requested_mode = IslandMode::Settings;
+                self.open_settings_window();
+                return;
+            }
+            UiAction::SelectSettingsTab(_)
+            | UiAction::SelectThemePreview(_)
+            | UiAction::SelectAntiPreviewSource(_)
+            | UiAction::SelectAntiPreviewState(_)
+            | UiAction::ToggleSettingsMaximize
+            | UiAction::CloseSettingsWindow
+            | UiAction::SelectMonitor(_)
+            | UiAction::ToggleAppNotification(_) => return,
+            UiAction::ToggleNotifications => {
+                self.toggle_notifications_global();
+                return;
+            }
+            UiAction::ScanInstalledApps => {
+                if !self.scanning_apps
+                    && let Some(worker) = &self.notification_worker
+                {
+                    self.scanning_apps = true;
+                    worker.request_app_scan();
+                    self.render_settings_window_if_open();
+                }
+                return;
             }
             UiAction::OpenAudioDevices => {
                 self.clear_hud_state_quiet();
@@ -1015,9 +1007,7 @@ impl WindowController {
                 self.cancel_compact_to_notch();
                 self.cancel_auto_collapse();
                 self.audio_devices_return_mode = match self.requested_mode {
-                    IslandMode::Settings | IslandMode::Expanded | IslandMode::AntiExpanded => {
-                        self.requested_mode
-                    }
+                    IslandMode::Expanded | IslandMode::AntiExpanded => self.requested_mode,
                     _ => self.collapsed_rest_mode(),
                 };
                 self.hovered_action = None;
@@ -1059,7 +1049,6 @@ impl WindowController {
                 self.hovered_action = None;
                 let saved = match self.requested_mode {
                     IslandMode::AudioDevices => self.audio_devices_return_mode,
-                    IslandMode::Settings => self.settings_return_mode,
                     _ => self.collapsed_rest_mode(),
                 };
                 let next = self.normalized_subview_return_mode(saved);
@@ -1206,14 +1195,29 @@ impl WindowController {
                 self.handle_check_update_command();
                 return;
             }
-            UiAction::CycleMonitor => {
-                if !self.monitors.is_empty() {
-                    self.config.monitor_index =
-                        (self.config.monitor_index + 1) % self.monitors.len();
-                    self.reposition_for_selected_monitor();
-                    self.refresh_fullscreen_state();
-                    save_config(&self.config);
+            UiAction::InstallAvailableUpdate => {
+                if !self.update_in_progress
+                    && let Some(release) = self.available_update.clone()
+                {
+                    self.start_update_download(release);
                 }
+                return;
+            }
+            UiAction::OpenReleasesPage => {
+                let open_w = to_wide_null("open");
+                let url_w =
+                    to_wide_null("https://github.com/kha0305/dynamic-island-win/releases");
+                unsafe {
+                    let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                        None,
+                        PCWSTR(open_w.as_ptr()),
+                        PCWSTR(url_w.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                    );
+                }
+                return;
             }
             UiAction::HideIsland => {
                 self.clear_hud_state_quiet();
@@ -1282,6 +1286,9 @@ impl WindowController {
             UiAction::ClearThemeImage => {
                 remove_custom_theme_file(self.config.custom_theme_file.as_deref());
                 self.config.custom_theme_file = None;
+                self.config.theme_focus_x = 50;
+                self.config.theme_focus_y = 50;
+                self.config.theme_zoom_pct = 100;
                 self.renderer.set_custom_theme(
                     None,
                     self.config.theme_blur_px,
@@ -1299,7 +1306,18 @@ impl WindowController {
                     .sync_theme_accent(self.config.theme_accent_enabled);
                 save_config(&self.config);
             }
-            UiAction::SeekThemeBlur | UiAction::SeekThemeDarkOverlay => return,
+            UiAction::ResetThemeCrop => {
+                self.config.theme_focus_x = 50;
+                self.config.theme_focus_y = 50;
+                self.config.theme_zoom_pct = 100;
+                save_config(&self.config);
+            }
+            UiAction::SeekThemeBlur
+            | UiAction::SeekThemeDarkOverlay
+            | UiAction::DragThemeCropBox
+            | UiAction::SeekThemeFocusX
+            | UiAction::SeekThemeFocusY
+            | UiAction::SeekThemeZoom => return,
             UiAction::ToggleShelf => {
                 self.shelf_auto_opened_by_drag = false;
                 self.shelf.open = !self.shelf.open;
@@ -1318,6 +1336,52 @@ impl WindowController {
                 if self.shelf.delete_selected_from_shelf() > 0 {
                     save_shelf_state(&self.shelf);
                 }
+            }
+            UiAction::ToggleShelfEnabled => {
+                self.config.shelf_enabled = !self.config.shelf_enabled;
+                if !self.config.shelf_enabled {
+                    self.shelf.open = false;
+                    self.shelf.drag_hover = false;
+                    self.shelf_auto_opened_by_drag = false;
+                }
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfAutoHideEmpty => {
+                self.config.shelf_auto_hide_empty = !self.config.shelf_auto_hide_empty;
+                if self.config.shelf_auto_hide_empty
+                    && self.shelf.items.is_empty()
+                    && !self.shelf.drag_hover
+                {
+                    self.shelf.open = false;
+                }
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfPosition => {
+                self.config.shelf_position = match self.config.shelf_position {
+                    ShelfPosition::Right => ShelfPosition::Left,
+                    ShelfPosition::Left => ShelfPosition::Right,
+                };
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfThemeBg => {
+                self.config.shelf_theme_bg_enabled = !self.config.shelf_theme_bg_enabled;
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfAutoCloseAfterDrag => {
+                self.config.shelf_auto_close_after_drag = !self.config.shelf_auto_close_after_drag;
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfAutoClearAfterDrag => {
+                self.config.shelf_auto_clear_after_drag = !self.config.shelf_auto_clear_after_drag;
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfClearOnExit => {
+                self.config.shelf_clear_on_exit = !self.config.shelf_clear_on_exit;
+                save_config(&self.config);
+            }
+            UiAction::ToggleShelfDoubleClickOpen => {
+                self.config.shelf_double_click_open = !self.config.shelf_double_click_open;
+                save_config(&self.config);
             }
             UiAction::ShelfDragItem(_) => return,
             UiAction::SeekTimeline | UiAction::SeekVolume => return,

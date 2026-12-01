@@ -638,6 +638,190 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
 
 ---
 
+### Mục #044 — Tách Cài đặt thành cửa sổ Liquid Glass độc lập mặc định `Maximize`, 5 Tab & Preview Theme đa dạng (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T17:37:00+07:00
+- **Đặc tả & Kế hoạch:** [specs/detached-settings-window/spec.md](specs/detached-settings-window/spec.md), [specs/detached-settings-window/plan.md](specs/detached-settings-window/plan.md), [specs/detached-settings-window/tasks.md](specs/detached-settings-window/tasks.md).
+- **Phạm vi thay đổi:**
+  - [Cargo.toml](Cargo.toml) & [Cargo.lock](Cargo.lock): Nâng phiên bản lên `0.4.0` (đóng gói local chờ người dùng test trước khi đẩy Git).
+  - [src/state/mod.rs](src/state/mod.rs), [src/state/animator.rs](src/state/animator.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs) & [src/state/tests.rs](src/state/tests.rs): Gỡ `IslandMode::Settings` và `UiAction::CycleMonitor`; giảm `MAX_SURFACE_HEIGHT_DIP` của đảo chính xuống `320.0`; bổ sung `SettingsTab` (5 tab), `ThemePreviewMode` (`Tất cả | Thu gọn | Mở rộng | Thông báo | Anti | HUD | Thiết bị`), `DetachedSettingsState`, `SETTINGS_RESTORE_W_DIP = 720.0` / `SETTINGS_RESTORE_H_DIP = 520.0` và hitbox co giãn responsive theo kích thước cửa sổ + cuộn cột phải.
+  - [src/renderer/compositor.rs](src/renderer/compositor.rs) & [src/renderer/mod.rs](src/renderer/mod.rs): Tách `DetachedSurfaceHost` dùng chung `Compositor`, `CompositionGraphicsDevice`, `ID3D11Device`, `ID2D1Device`, `ID2D1DeviceContext` (tạo lười khi mở, giải phóng sạch khi đóng qua `attach_settings_host` / `detach_settings_host` / `resize_settings_host`); gỡ `monitor_label` / `available_update_tag` / `anti_hooks_installed` thừa khỏi `RenderFrameInput` và thêm `SettingsRenderInput`.
+  - [src/renderer/theme_preview.rs](src/renderer/theme_preview.rs) *(tạo mới)* & [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Vẽ cửa sổ Liquid Glass 2 cột co giãn với 5 tab (`Hiển thị` gồm chọn màn hình trực tiếp, `HUD & Âm thanh` gồm chọn thiết bị phát, `Thông báo` kèm icon & công tắc bật/tắt từng app, `Theme ảnh` có vùng Preview cố định `Tất cả` 6 dạng hoặc phóng `1:1` từng dạng trên nền sáng/tối + 2 công tắc + 2 thanh trượt, `Anti & Hệ thống`) và chân cột trái `Thoát ứng dụng` + thanh tiêu đề (`Ẩn tạm đảo`, `Maximize/Restore`, `Đóng X`).
+  - [src/window/settings_win.rs](src/window/settings_win.rs) *(tạo mới)*, [src/window/mod.rs](src/window/mod.rs), [modes.rs](src/window/modes.rs), [input.rs](src/window/input.rs), [workers.rs](src/window/workers.rs), [tests.rs](src/window/tests.rs) & [src/tray.rs](src/tray.rs): Mở mặc định `SW_SHOWMAXIMIZED` theo `rcWork` (`WM_GETMINMAXINFO` không đè Taskbar, đảo `WS_EX_TOPMOST` vẫn nổi trên cùng), hỗ trợ thu nhỏ `720x520` kéo qua `HTCAPTION`, `Esc` / `X` / chuột phải đảo để bật-tắt nhanh, cuộn chuột, `SetCapture` kéo slider mượt và hộp thoại `IFileOpenDialog` gắn `settings_hwnd`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **60/60** (`win-dynamic-island`, `0.53s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt (`contrast=6.90:1` trên `#FFFFFF`, GPU `AMD Radeon(TM) Graphics`, Win32 `HWND` tích hợp bước #21 kiểm chứng mở Maximize -> Preview -> kéo 2 slider -> chuột phải đóng giải phóng sạch `settings_host`).
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,304,576 bytes` (`VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,791,488 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `659,204 bytes`.
+  - Quét `EMOJI_HITS=0`.
+
+## Bài học rút ra (`v0.4.0`)
+- **Chia sẻ `Compositor` cho cửa sổ phụ trên cùng UI thread:** Không bao giờ gọi `CreateDispatcherQueueController` lần 2 trên cùng thread; tái sử dụng chung `Compositor` + `CompositionGraphicsDevice` + `ID2D1DeviceContext` của `IslandRenderer` chỉ cấp thêm `DesktopWindowTarget` + `CompositionDrawingSurface` khi cửa sổ mở giúp giữ `0 KB` tài nguyên thừa khi đóng.
+- **Cửa sổ `WS_POPUP | WS_MAXIMIZEBOX | WS_THICKFRAME` không viền (`borderless`) khi Maximize:** Bắt buộc xử lý `WM_GETMINMAXINFO` theo `MONITORINFO::rcWork` và `WM_NCCALCSIZE` trả `0` để cửa sổ phóng to vừa khít vùng làm việc mà không đè lên Taskbar Windows 11.
+
+---
+
+### Mục #045 — Bổ sung cắt/căn ảnh Theme, đồng bộ nền & màu nhấn cho cửa sổ Cài đặt, mở vừa đủ & thêm tab Cập nhật (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T17:53:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/state/mod.rs](src/state/mod.rs), [src/config.rs](src/config.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs) & [src/state/tests.rs](src/state/tests.rs):
+    - Lưu và đọc 3 khóa cắt ảnh trong `config.ini`: `theme_focus_x` (`0..=100`, mặc định `50`), `theme_focus_y` (`0..=100`, mặc định `50`), `theme_zoom_pct` (`100..=250`, mặc định `100`).
+    - Chuyển kích thước mặc định cửa sổ Cài đặt từ phóng to (`maximized: true`, `720 x 520`) sang mở vừa đủ (`maximized: false`, `SETTINGS_RESTORE_W_DIP = 1040.0`, `SETTINGS_RESTORE_H_DIP = 680.0`) đủ hiển thị lưới Preview 3 cột x 2 hàng, toàn bộ khối cắt ảnh không cần cuộn ở `1080p`, không bị trải trống ở các tab ngắn.
+    - Thêm tab thứ 6 `SettingsTab::Update` (`"Cập nhật"`) và các hành động `InstallAvailableUpdate`, `OpenReleasesPage`, `DragThemeCropBox`, `SeekThemeFocusX`, `SeekThemeFocusY`, `SeekThemeZoom`, `ResetThemeCrop`; bổ sung `ThemePreviewMode::crop_target_size()`.
+  - [src/theme_image.rs](src/theme_image.rs), [src/renderer/theme.rs](src/renderer/theme.rs), [src/renderer/mod.rs](src/renderer/mod.rs), [src/renderer/theme_preview.rs](src/renderer/theme_preview.rs), [src/renderer/settings_views.rs](src/renderer/settings_views.rs), [src/renderer/anti_view.rs](src/renderer/anti_view.rs), [src/renderer/shelf_view.rs](src/renderer/shelf_view.rs) & [src/renderer/tests.rs](src/renderer/tests.rs):
+    - Dùng chung một ảnh gốc `preview` giữ nguyên tỉ lệ gốc (`<= 240px`) thay vì giải mã lần 2 ở `112px`.
+    - Bổ sung `compute_cover_crop_rect_with_focus`, `compute_fit_rect`, `map_crop_rect_to_fit`, `focus_from_crop_box_pointer` và `apply_sys_theme_accent`.
+    - Vẽ đồng bộ ảnh nền Theme + lớp phủ tối tối thiểu `36%` + màu nhấn `sys_accent` lên vỏ cửa sổ Cài đặt (`draw_detached_settings`); vẽ khối `Cắt & Căn vùng ảnh` bên dưới phần chỉnh độ mờ/phủ tối; tách `CheckUpdate` khỏi tab `Anti & Hệ thống` sang tab `Cập nhật` (`draw_tab_update`).
+  - [src/window/settings_win.rs](src/window/settings_win.rs), [src/window/mod.rs](src/window/mod.rs), [src/window/input.rs](src/window/input.rs), [src/window/workers.rs](src/window/workers.rs) & [src/window/tests.rs](src/window/tests.rs):
+    - Mở cửa sổ Cài đặt bằng `SW_SHOWNORMAL`, co theo vùng làm việc (`rcWork`) tránh đè đảo phía trên; hỗ trợ kéo trực tiếp trên khung cắt ảnh, lăn chuột phóng to `1.00x..2.50x`, kéo 3 thanh trượt Căn ngang/Căn dọc/Phóng to và nút `Đặt lại vùng cắt`; nối `update_status_text`, nút tải cập nhật trực tiếp và mở GitHub Releases trong tab `Cập nhật`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **61/61** (`win-dynamic-island`, `0.64s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,320,960 bytes` (`VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,807,872 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `666,776 bytes`.
+  - Quét mã Unicode trong `src/`: `0` emoji thuộc dải `U+1F300..U+1FAFF` (chỉ có 2 ký tự lọc nút đóng `U+2715`/`U+2716` trong danh sách lọc popup của `notifications.rs`).
+
+## Bài học rút ra (`v0.4.0` bổ sung)
+- **Kích thước mở mặc định cửa sổ Cài đặt (`1040 x 680` DIP):** Trên màn hình Desktop `1920x1080`, mở phóng to toàn màn hình làm các tab ít mục như `Hiển thị` hoặc `Cập nhật` bị khoảng trống quá lớn; chọn cỡ vừa đủ `1040 x 680` DIP (giới hạn trong `rcWork` trừ lề đảo) vừa khớp lưới Preview 3x2 + khung cắt ảnh mà không dãn loãng giao diện, vẫn giữ nút phóng to thủ công khi người dùng cần.
+- **Độ đọc chữ khi phủ ảnh nền Theme lên toàn cửa sổ Cài đặt:** Khi phủ `custom_theme_brush` lên nền cửa sổ rộng thay vì lớp kính mờ đục, cần giữ sàn lớp phủ tối tối thiểu `0.36` và đồng bộ làm mới `hitbox_scratch` trước khi đọc tọa độ `DragThemeCropBox` trong `WM_LBUTTONDOWN` để tránh trượt vùng kéo ngay lần bấm đầu tiên sau khi đổi tab.
+
+---
+
+### Mục #046 — Tăng độ nét Theme ảnh trên Preview, Island & Cài đặt nhưng vẫn giữ chữ rõ (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T17:59:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/theme_image.rs](src/theme_image.rs): Nâng `THEME_BG_MAX_DIM_PX` từ `240` lên `1024`; thay `box_blur_bgra` `O(w * h * r)` bằng thuật toán tổng trượt `O(w * h)` giữ thanh trượt `Độ mờ nền` mượt ở `1024px`; bổ sung test `high_res_scale_and_sliding_blur_preserve_sharpness_at_zero`.
+  - [src/state/mod.rs](src/state/mod.rs) & [src/renderer/mod.rs](src/renderer/mod.rs): Đặt mặc định `theme_blur_px = 0`; trong `draw_pill_shell` vẽ nền `bg` dưới `theme_brush` (`opacity * 0.96`) để không lọt sương Acrylic, hạ `ambient_glow_brush` xuống `0.24` và `glass_sheen` xuống `0.36` khi dùng Theme ảnh, giữ lớp phủ tối theo cấu hình kèm `glass_fill * 0.28` để chữ không chìm trên nền ảnh chi tiết.
+  - [src/renderer/theme.rs](src/renderer/theme.rs) & [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Tăng độ đậm `text_shadow` lên `0.78`, vẽ nền Theme cửa sổ Cài đặt ở `0.96` opacity (`dark_alpha` sàn `0.32`, `glass_sheen` `0.24`).
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **62/62** (`win-dynamic-island`, `0.58s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,323,520 bytes` (`VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,810,432 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `667,649 bytes`.
+
+---
+
+### Mục #047 — Thu nhỏ ảnh Theme `< 100%`, phủ kín mép & góc bo tròn, đổi nút `"Ẩn tạm thời"` (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T18:08:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/renderer/mod.rs](src/renderer/mod.rs) & [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Tách `fill_rounded` / `fill_shell` phủ sát toàn bộ biên ngoài (`0..width x 0..height`) khỏi hình học kẻ viền (`rounded` / `shell`), bỏ `glass_edge_shadow` dày `2.0 DIP` khi dùng ảnh Theme để lấp kín mọi góc bo tròn trên Island, ô Preview và cửa sổ Cài đặt; bổ sung `fill_rounded_custom_theme` giữ viền bo tròn khi zoom `< 100%`.
+  - [src/renderer/theme.rs](src/renderer/theme.rs), [src/config.rs](src/config.rs), [src/window/input.rs](src/window/input.rs) & [src/window/settings_win.rs](src/window/settings_win.rs): Mở rộng `theme_zoom_pct` xuống `25%..=250%` (thanh trượt `"Thu phóng"`, cuộn chuột và kéo khung `DragThemeCropBox` theo `compute_crop_box_layout` với cả phóng to lẫn thu nhỏ).
+  - [src/renderer/settings_views.rs](src/renderer/settings_views.rs) & [src/state/hitboxes.rs](src/state/hitboxes.rs): Đổi nhãn nút trên thanh tiêu đề từ `"Ẩn tạm đảo"` sang `"Ẩn tạm thời"` và nới chiều rộng nút lên `96 DIP`.
+  - [src/renderer/tests.rs](src/renderer/tests.rs) & [src/config.rs](src/config.rs): Cập nhật test `theme_crop_focus_and_zoom_math_respects_bounds` (kiểm tra zoom `50%` < `100%`) và `config_roundtrip_and_invalid_input_resilience` (`theme_zoom_pct: 55`).
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **62/62** (`win-dynamic-island`, `0.46s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,324,544 bytes` (`HASH_MATCH=True`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,811,456 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `668,189 bytes`.
+
+---
+
+### Mục #048 — Nới vùng kéo thanh trượt, hiển thị icon app thật & tinh giản tab Cập nhật (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T18:22:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/state/hitboxes.rs](src/state/hitboxes.rs), [src/state/mod.rs](src/state/mod.rs), [src/window/settings_win.rs](src/window/settings_win.rs), [src/renderer/settings_views.rs](src/renderer/settings_views.rs) & [src/window/tests.rs](src/window/tests.rs): Bổ sung `settings_slider_hit_bounds` phủ toàn chiều cao thẻ (`32–34 DIP`, nới `±18 DIP` hai đầu rãnh), tăng kích thước núm kéo (`5.8`/`7.2 DIP`), hỗ trợ lăn chuột chỉnh tinh trên thanh trượt đang trỏ chuột; bổ sung ca kiểm thử bấm lệch lên trên rãnh `5 DIP`.
+  - [src/theme_image.rs](src/theme_image.rs), [src/renderer/mod.rs](src/renderer/mod.rs) & [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Bổ sung `load_embedded_app_icon()` nạp `IDI_APP_ICON` (`48x48`) qua WIC `CreateBitmapFromHICON` lên `app_icon_brush` và vẽ vào góc trên trái thanh tiêu đề Cài đặt (`22 x 22` DIP).
+  - [src/state/mod.rs](src/state/mod.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs), [src/renderer/settings_views.rs](src/renderer/settings_views.rs), [src/window/workers.rs](src/window/workers.rs), [src/renderer/tests.rs](src/renderer/tests.rs) & [src/state/tests.rs](src/state/tests.rs): Thêm `DetachedSettingsState::has_available_update`; ẩn nút `Cập nhật ngay` khi chưa có bản mới, bỏ số phiên bản và nhãn `"Đã mới nhất"` lặp lại trong tab `Cập nhật`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **62/62** (`win-dynamic-island`, `0.49s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,328,128 bytes` (`HASH_MATCH=True`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,815,040 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `669,267 bytes`.
+
+---
+
+### Mục #049 — Nạp icon & tên thật danh sách app tab Thông báo + Xem trước 10 trạng thái Anti (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T18:30:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/notifications.rs](src/notifications.rs), [src/renderer/mod.rs](src/renderer/mod.rs), [src/window/workers.rs](src/window/workers.rs) & [src/renderer/settings_views.rs](src/renderer/settings_views.rs):
+    - Thêm `icon: Option<DecodedArtwork>` vào `KnownNotifyApp`; mở rộng `query_known_apps` lấy thêm `IconUri` (chuẩn hóa `file:///...`), nạp icon trên luồng nền qua `extract_app_icon`, tra tên thật qua `IShellItem::GetDisplayName(SIGDN_NORMALDISPLAY)` cho các app UWP có tên `"App"` / ID nội bộ, tăng giới hạn cache icon lên `36`, và vẽ monogram fallback cho app hệ thống không có icon.
+  - [src/anti.rs](src/anti.rs), [src/state/mod.rs](src/state/mod.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs), [src/renderer/settings_views.rs](src/renderer/settings_views.rs), [src/window/settings_win.rs](src/window/settings_win.rs), [src/window/input.rs](src/window/input.rs) & [src/state/tests.rs](src/state/tests.rs):
+    - Bổ sung khối `"Xem trước các trạng thái Anti"` trong tab `Anti & Hệ thống`: chọn 3 nguồn (`agy CLI`, `Anti IDE`, `Anti App`) và toàn bộ 10 trạng thái (`ReadingProject`..`Done`), hiển thị song song dạng `Thu gọn (Compact)` và `Mở rộng (Expanded)` kèm màu viền nhấn (`WaitingApproval` / `Error`) và Theme nền hiện hành.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **62/62** (`win-dynamic-island`, `0.67s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,347,584 bytes` (`HASH_MATCH=True`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,834,496 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `678,910 bytes`.
+
+---
+
+### Mục #050 — Thêm nút `"Quét app trên máy"` lấy toàn bộ app Desktop & Store trong tab Thông báo (`v0.4.0` local)
+- **Thời gian thực hiện:** 2026-12-01T18:37:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/state/mod.rs](src/state/mod.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs) & [src/state/tests.rs](src/state/tests.rs): Thêm `UiAction::ScanInstalledApps`, chia hàng đầu tab `Thông báo` thành 2 cột (`ToggleNotifications` + `ScanInstalledApps`).
+  - [src/notifications.rs](src/notifications.rs): Thêm cờ `scan_requested` + `NotificationWorker::request_app_scan()` đánh thức luồng nền `wpn-notification-worker`; triển khai `scan_all_installed_apps` gộp `query_known_apps` (`LIMIT 120`) và duyệt toàn bộ `shell:AppsFolder` (`BHID_EnumItems` / `IEnumShellItems`, tối đa `160` ứng dụng, lọc gói nội bộ hệ thống & `ms-resource:`, khử trùng lặp theo AUMID/tên hiển thị, nạp icon `32px` và sắp xếp A–Z).
+  - [src/renderer/mod.rs](src/renderer/mod.rs), [src/renderer/settings_views.rs](src/renderer/settings_views.rs), [src/window/mod.rs](src/window/mod.rs), [src/window/input.rs](src/window/input.rs), [src/window/workers.rs](src/window/workers.rs), [src/window/settings_win.rs](src/window/settings_win.rs), [src/renderer/tests.rs](src/renderer/tests.rs) & [src/window/tests.rs](src/window/tests.rs): Nối trạng thái `scanning_apps`, hiển thị `"Đang quét..."` hoặc `"{N} app"`, nâng giới hạn `notif_icons` và `known_notify_apps` lên `160`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **62/62** (`win-dynamic-island`, `0.43s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,360,384 bytes` (`HASH_MATCH=True`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,847,296 bytes`.
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `685,365 bytes`.
+
+---
+
+### Mục #051 — Đợt tối ưu hiệu năng app (Theme GPU bitmap, LRU `text_cache`, cache geometry & trì hoãn icon)
+- **Thời gian thực hiện:** 2026-12-01T18:52:00+07:00
+- **Phạm vi thay đổi:**
+  - [src/theme_image.rs](src/theme_image.rs): Thêm `THEME_PREVIEW_MAX_DIM_PX = 320` giảm kích thước bản `preview`; sửa `ComTestGuard` (`Lỗi #034`) trong unit test `install_and_clear_theme_copies_to_app_data_without_keeping_original_path`.
+  - [src/renderer/mod.rs](src/renderer/mod.rs): Chia sẻ chung GPU bitmap + brush giữa `custom_theme_*` và `custom_theme_preview_*` khi `theme_blur_px == 0` (chỉ tách bản `preview <= 320px` khi `blur > 0`); nâng `text_cache` từ `32` FIFO lên `128` LRU; thêm `geom_cache` (`8` mục LRU) cho `ID2D1RoundedRectangleGeometry` tại `fill_rounded_custom_theme` và `draw_clipped_contents`.
+  - [src/notifications.rs](src/notifications.rs), [src/window/workers.rs](src/window/workers.rs) & [src/window/settings_win.rs](src/window/settings_win.rs): Trì hoãn giải mã WIC icon và tra `shell:AppsFolder` hàng loạt lúc khởi động (`query_known_apps(..., false)`), nạp lười trên luồng nền qua `request_known_apps_icons()` khi mở Cài đặt; tái sử dụng `hitbox_scratch` trong `handle_settings_lbutton_down` (bỏ 5 lần tính lặp); bỏ vẽ lại đảo chính khi kéo thanh trượt/khung cắt lúc `theme_bg_enabled == false`.
+- **Kiểm chứng thực tế:** `cargo clippy --locked --all-targets -- -D warnings` sạch (`0` cảnh báo), `cargo test --locked` đạt **62/62** (`win-dynamic-island`) + **1/1** (`win-dynamic-island-setup`).
+
+---
+
+### Mục #052 — Đếm đệ quy thư mục nền và thêm Tab riêng `"Khay tệp"` 8 tùy chọn (`file-shelf-settings`)
+- **Thời gian thực hiện:** 2026-12-01T19:02:00+07:00
+- **Đặc tả & Kế hoạch:** [specs/file-shelf-settings/spec.md](specs/file-shelf-settings/spec.md), [specs/file-shelf-settings/plan.md](specs/file-shelf-settings/plan.md).
+- **Phạm vi thay đổi:**
+  - [src/state/mod.rs](src/state/mod.rs), [src/state/hitboxes.rs](src/state/hitboxes.rs), [src/state/tests.rs](src/state/tests.rs) & [src/config.rs](src/config.rs): Thêm `ShelfPosition` (`Right`/`Left`), `SettingsTab::Shelf` (`"Khay tệp"`), 8 `UiAction` và 8 trường `AppConfig` lưu/đọc trong `config.ini` (`shelf_enabled`, `shelf_auto_hide_empty`, `shelf_position`, `shelf_theme_bg_enabled`, `shelf_auto_close_after_drag`, `shelf_auto_clear_after_drag`, `shelf_clear_on_exit`, `shelf_double_click_open`); cập nhật `shelf_pill_rect_with_position` (nới `Khay tệp` mở rộng lên `336 x 36 DIP/hàng`, `MAX_SURFACE_WIDTH_DIP = 1160.0`, `MAX_SURFACE_HEIGHT_DIP = 340.0`), `secondary_anti_pill_rect` (dời viên Anti phụ sang phía đối diện khi Khay ở bên trái) và `fill_settings_shelf_tab`.
+  - [src/shelf.rs](src/shelf.rs): Đặt `"Đang đếm..."` khi thả thư mục; triển khai `ShelfCountWorker` (`WM_APP_SHELF_COUNT = WM_APP + 12`, ngủ `INFINITE` khi rảnh, có cờ hủy `AtomicBool`) + `count_directory_stats` (DFS lặp, bỏ qua symlink và reparse point `0x0400`, ngưỡng `10.000` tệp / `20.000` thư mục, hiển thị `"{N} tệp · {dung lượng}"` hoặc `"10.000+ tệp · {dung lượng}+"`); thêm `remove_paths`, `clear_all_from_shelf`, `open_shelf_item_path` (`ShellExecuteW`) và kiểm tra `effect != DROPEFFECT_NONE` trong `start_shelf_drag_out`.
+  - [src/renderer/mod.rs](src/renderer/mod.rs), [src/renderer/shelf_view.rs](src/renderer/shelf_view.rs) & [src/renderer/settings_views.rs](src/renderer/settings_views.rs): Đồng bộ vị trí Trái/Phải cho Khay & Anti phụ, hỗ trợ nền Theme + lớp phủ tối cho vỏ Khay tệp, tự đo bề rộng `size_label` qua `measure_text_width` (tránh cắt `"..."`) kèm tên tệp `Button` (`12.2pt`) trên hàng `36 DIP`, và vẽ tab `Khay tệp` (`draw_tab_shelf`).
+  - [src/window/mod.rs](src/window/mod.rs), [src/window/modes.rs](src/window/modes.rs), [src/window/input.rs](src/window/input.rs), [src/window/workers.rs](src/window/workers.rs) & [src/window/tests.rs](src/window/tests.rs): Bật `CS_DBLCLKS` + `WM_LBUTTONDBLCLK` mở nhanh tệp/thư mục ngoài `&mut WindowController`, nối `ShelfCountWorker`, áp dụng `should_show_shelf()` (ẩn khi tắt hoặc trống), cầu nối drag bên Trái/Phải, tự đóng/dọn sau drag-out thành công, dọn khi thoát nếu bật, và bổ sung test tích hợp bước #23.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **63/63** (`win-dynamic-island`, `0.48s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói local `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,406,976 bytes` (`SHA256=ee147706a94e6898ca1f8cbb67aae6bd7df6f9c979e160943a2f0a18b12025a7`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,893,888 bytes` (`SHA256=c4349b81a3e5b3abb258903a4f3b49571f7b1bb9ccfebabd68fbd87d989405e3`).
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `702,034 bytes`.
+  - Quét `EMOJI_HITS=0`.
+
+## Bài học rút ra (`file-shelf-settings` & tối ưu hiệu năng)
+- **Thứ tự giải phóng COM trong kiểm thử và đa luồng:** Biến giữ giao diện COM (`IWICImagingFactory`, v.v.) phải rơi khỏi phạm vi trước khi `CoUninitialize()` chạy; luôn dùng RAII guard (`Drop`) khai báo ở đầu hàm cho `CoInitializeEx`.
+- **Tránh trùng mã `WM_APP + N`:** Tập trung kiểm tra không trùng giữa các module mỗi khi thêm thông điệp nội bộ (`WM_APP + 12` cho `WM_APP_SHELF_COUNT`).
+- **Đếm cây thư mục an toàn trên Windows:** Luôn dùng DFS stack lặp kết hợp `fs::symlink_metadata` lọc `FILE_ATTRIBUTE_REPARSE_POINT` (`0x0400`) và ngưỡng giới hạn tệp/thư mục cùng cờ hủy `AtomicBool` để không bao giờ treo luồng hoặc thoát chậm.
+
+---
+
+### Mục #053 — Rà soát bug toàn dự án, sửa lỗi Use-After-Free khi thoát (`Lỗi #035`), cập nhật tài liệu & phát hành `v0.4.0`
+- **Thời gian thực hiện:** 2026-12-01T19:14:30+07:00
+- **Phạm vi thay đổi:**
+  - [src/window/mod.rs](src/window/mod.rs), [src/window/settings_win.rs](src/window/settings_win.rs) & [src/window/tests.rs](src/window/tests.rs): Sửa `Lỗi #035` — thêm cờ `resources_released: bool` bảo vệ `release_resources()`, đổi `shutdown_and_destroy` sang hoãn `DestroyWindow(self.hwnd)` qua `PostMessageW(self.hwnd, WM_CLOSE, ...)` ngoài borrow `&mut WindowController`, xử lý `WM_CLOSE` trong `window_proc`, thoát sớm nhánh `UiAction::ExitApp` ở `execute_settings_action` và bổ sung test tích hợp bước #24.
+  - [README.md](README.md), [SO_TAY_KIEM_TRA_BUG.md](SO_TAY_KIEM_TRA_BUG.md), [TASK_MEMORY.md](TASK_MEMORY.md) & [NHAT_KY_HOAT_DONG.md](NHAT_KY_HOAT_DONG.md): Cập nhật đầy đủ tài liệu tính năng `v0.4.0` (Cài đặt Liquid Glass 7 tab, Theme ảnh `1024px` + cắt/zoom, Thông báo đa kênh + quét `160` app, xem trước 10 trạng thái Anti, Khay tệp `336 DIP` đếm đệ quy thư mục + 8 tùy chọn và đợt tối ưu hiệu năng).
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **63/63** (`win-dynamic-island`, `0.46s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked` & đóng gói `dist/`:
+    - [dist/win-dynamic-island.exe](dist/win-dynamic-island.exe): `1,406,976 bytes` (`SHA256=ec17396983239bbc7aedcde69fa39d27accb1df3e42a0617d80fbbd2860fd6db`, `VCRUNTIME_DEP=False`, `WINHTTP_DEP=True`).
+    - [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe): `1,893,888 bytes` (`SHA256=b42277659bc1dda5aa351fd487949b87beb6bfd15f26829b41ccdf4344927817`).
+    - [dist/WinDynamicIsland-win64.zip](dist/WinDynamicIsland-win64.zip): `702,045 bytes`.
+  - Quét `EMOJI_HITS=0` trên toàn bộ `src/`, `specs/` và tài liệu `.md`.
+
+---
+
 ## Chốt bàn giao cuối phiên (Session Handoff)
-- **Trạng thái hiện tại:** Đã hoàn tất sửa lỗi lọc ký tự thừa UIA popup Zalo (`Lỗi #028`), đổi nhãn `"Thu gọn sau 4s"` trong `Settings`, nâng phiên bản lên `v0.3.7`, kiểm chứng `cargo clippy` sạch, `60/60 + 1/1` tests đạt, đóng gói bản mới nhất tại `dist\` (`win-dynamic-island.exe` `1,265,664 bytes`, `WinDynamicIsland-Setup.exe` `1,752,576 bytes`, `WinDynamicIsland-win64.zip` `639,438 bytes`) và đẩy nhánh `main` kèm tag `v0.3.7` lên GitHub.
-- **Lưu ý cho phiên tiếp theo:** Nếu máy đang chạy bản cũ trước đó, người dùng chạy [dist/WinDynamicIsland-Setup.exe](dist/WinDynamicIsland-Setup.exe) (hoặc mở `dist/win-dynamic-island.exe` qua Explorer để giữ `Medium IL`) để cập nhật lên `v0.3.7`.
+- **Trạng thái hiện tại:** Đã hoàn tất, kiểm chứng toàn diện và phát hành phiên bản **`v0.4.0`** lên Git (`main` + tag `v0.4.0` kích hoạt GitHub Actions Release); đóng gói sẵn tại `dist\` (`win-dynamic-island.exe` `1,406,976 bytes`, `WinDynamicIsland-Setup.exe` `1,893,888 bytes`, `WinDynamicIsland-win64.zip` `702,045 bytes`).
+- **Việc tiếp theo:** Theo dõi trạng thái GitHub Release `v0.4.0` hoặc tiếp tục các tính năng `v0.4.1+` khi người dùng yêu cầu.

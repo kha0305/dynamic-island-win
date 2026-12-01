@@ -1,5 +1,6 @@
 mod input;
 mod modes;
+mod settings_win;
 #[cfg(test)]
 mod tests;
 mod workers;
@@ -27,14 +28,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW,
     DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
     GetSystemMetrics, GetWindowLongPtrW, HCURSOR, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDC_HAND,
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, MA_NOACTIVATE, MSGFLT_ALLOW,
-    PBT_APMPOWERSTATUSCHANGE, PBT_POWERSETTINGCHANGE, PostQuitMessage, RegisterClassExW,
+    PBT_APMPOWERSTATUSCHANGE, PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXDRAG, SM_CYDRAG, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOZORDER, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    UnregisterClassW, WM_APP, WM_CAPTURECHANGED, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
+    UnregisterClassW, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCHITTEST, WM_POWERBROADCAST,
     WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
@@ -59,20 +60,22 @@ use crate::notifications::{
 };
 use crate::renderer::{IslandRenderer, RenderFrameInput, ShelfRenderInput};
 use crate::shelf::{
-    IslandDropTarget, ShelfState, WM_APP_SHELF_DROP, WM_APP_SHELF_HOVER, extract_hdrop_paths,
-    load_shelf_state, save_shelf_state, start_shelf_drag_out,
+    IslandDropTarget, ShelfCountWorker, ShelfState, WM_APP_SHELF_COUNT, WM_APP_SHELF_DROP,
+    WM_APP_SHELF_HOVER, extract_hdrop_paths, load_shelf_state, open_shelf_item_path,
+    save_shelf_state, start_shelf_drag_out,
 };
 use crate::state::{
-    AppConfig, AppNotificationItem, AudioOutputKind, DeviceHudCategory, HudContent, IslandAnimator,
-    IslandMode, IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS,
-    MAX_SURFACE_HEIGHT_DIP, MAX_SURFACE_WIDTH_DIP, MediaDisplayState, MediaSwitchMode, NoticeKind,
-    PillRectDip, PixelRect, UiAction, UiHitbox, UiRectDip, compute_pill_region_px,
-    compute_surface_size_px, compute_window_origin_px, current_windows_filetime_ticks,
-    effective_mode, fill_app_notification_hitboxes, fill_audio_devices_hitboxes,
-    fill_compact_media_hitboxes, fill_expanded_media_hitboxes, fill_interactive_hitboxes,
-    fill_notice_hitboxes, fill_shelf_hitboxes, fill_volume_hud_hitboxes, left_anti_pill_rect,
-    pill_contains_dip, settings_slider_track_rect, shelf_contains_dip, shelf_pill_rect,
-    should_close_subview_on_header_click,
+    AppConfig, AppNotificationItem, AudioOutputKind, DetachedSettingsState, DeviceHudCategory,
+    HudContent, IslandAnimator, IslandMode, IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE,
+    MAX_SHELF_VISIBLE_ROWS, MAX_SURFACE_HEIGHT_DIP, MAX_SURFACE_WIDTH_DIP, MediaDisplayState,
+    MediaSwitchMode, NoticeKind, PillRectDip, PixelRect, ShelfPosition, UiAction, UiHitbox,
+    UiRectDip, compute_pill_region_px, compute_surface_size_px, compute_window_origin_px,
+    current_windows_filetime_ticks, effective_mode, fill_app_notification_hitboxes,
+    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_expanded_media_hitboxes,
+    fill_interactive_hitboxes, fill_notice_hitboxes, fill_shelf_hitboxes,
+    fill_volume_hud_hitboxes, pill_contains_dip, secondary_anti_pill_rect,
+    settings_slider_hit_bounds, settings_slider_track_rect, shelf_contains_dip,
+    shelf_pill_rect_with_position, should_close_subview_on_header_click,
     should_collapse_expanded_on_blank_click, should_collapse_shelf_on_header_click,
     target_dimensions_for_view, target_top_for_mode, timeline_ratio_for_x,
     timeline_seek_hit_bounds, volume_seek_hit_bounds,
@@ -172,13 +175,38 @@ impl LeftUpOutcome {
 pub(super) enum ThemeSliderDrag {
     Blur,
     DarkOverlay,
+    FocusX,
+    FocusY,
+    Zoom,
 }
 
 impl ThemeSliderDrag {
-    const fn action(self) -> UiAction {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Blur,
+        Self::DarkOverlay,
+        Self::FocusX,
+        Self::FocusY,
+        Self::Zoom,
+    ];
+
+    pub(super) const fn action(self) -> UiAction {
         match self {
             Self::Blur => UiAction::SeekThemeBlur,
             Self::DarkOverlay => UiAction::SeekThemeDarkOverlay,
+            Self::FocusX => UiAction::SeekThemeFocusX,
+            Self::FocusY => UiAction::SeekThemeFocusY,
+            Self::Zoom => UiAction::SeekThemeZoom,
+        }
+    }
+
+    pub(super) const fn from_action(action: UiAction) -> Option<Self> {
+        match action {
+            UiAction::SeekThemeBlur => Some(Self::Blur),
+            UiAction::SeekThemeDarkOverlay => Some(Self::DarkOverlay),
+            UiAction::SeekThemeFocusX => Some(Self::FocusX),
+            UiAction::SeekThemeFocusY => Some(Self::FocusY),
+            UiAction::SeekThemeZoom => Some(Self::Zoom),
+            _ => None,
         }
     }
 }
@@ -220,10 +248,12 @@ impl ActiveNotice {
 
 struct WindowController {
     hwnd: HWND,
+    settings_hwnd: Option<HWND>,
+    settings_dpi_scale: f32,
+    settings_state: DetachedSettingsState,
     config: AppConfig,
     monitors: Vec<DisplayMonitor>,
     requested_mode: IslandMode,
-    settings_return_mode: IslandMode,
     audio_devices_return_mode: IslandMode,
     media_state: MediaDisplayState,
     fullscreen_active: bool,
@@ -232,7 +262,6 @@ struct WindowController {
     timeline_drag_ratio: Option<f32>,
     dragging_volume: bool,
     volume_drag_ratio: Option<f32>,
-    dragging_theme_slider: Option<ThemeSliderDrag>,
     drag_render_dirty: bool,
     volume_hold_until: Option<Instant>,
     wheel_accum: WheelVolumeAccumulator,
@@ -273,6 +302,7 @@ struct WindowController {
     update_rx: Option<Receiver<UpdaterEvent>>,
     available_update: Option<UpdateReleaseInfo>,
     downloading_release: Option<UpdateReleaseInfo>,
+    update_status_text: Option<String>,
     active_notice: Option<ActiveNotice>,
     update_in_progress: bool,
     anti_watcher: Option<AntiWatcher>,
@@ -283,14 +313,17 @@ struct WindowController {
     anti_spinner_phase: f32,
     notification_worker: Option<NotificationWorker>,
     known_notify_apps: Vec<KnownNotifyApp>,
+    scanning_apps: bool,
     app_notif_queue: VecDeque<AppNotificationItem>,
     app_notif_index: usize,
     app_notif_return_mode: IslandMode,
     shelf: ShelfState,
+    shelf_count_worker: Option<ShelfCountWorker>,
     shelf_drop_rx: Receiver<Vec<PathBuf>>,
     drop_target_registered: bool,
     shelf_auto_opened_by_drag: bool,
     shelf_drag_candidate: Option<(usize, f32, f32)>,
+    resources_released: bool,
 }
 
 pub struct IslandWindow {
@@ -314,7 +347,7 @@ impl IslandWindow {
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(window_proc),
             hInstance: hinstance,
             hIcon: app_icon_large,
@@ -396,7 +429,16 @@ impl IslandWindow {
         let fg_hook = ForegroundHookGuard::install(hwnd);
         let anti_hooks_installed = are_anti_hooks_installed();
         let mut shelf = load_shelf_state();
-        shelf.prune_missing_files();
+        if config.shelf_clear_on_exit {
+            let _ = shelf.clear_all_from_shelf();
+            save_shelf_state(&shelf);
+        } else {
+            shelf.prune_missing_files();
+        }
+        let shelf_count_worker = ShelfCountWorker::start(hwnd);
+        if let Some(worker) = &shelf_count_worker {
+            worker.enqueue_pending_dirs(&shelf);
+        }
         let (shelf_drop_tx, shelf_drop_rx) = std::sync::mpsc::channel();
         let drop_target: IDropTarget = IslandDropTarget::new(hwnd, shelf_drop_tx).into();
         let drop_target_registered = unsafe { RegisterDragDrop(hwnd, &drop_target) }.is_ok();
@@ -432,10 +474,12 @@ impl IslandWindow {
         let initial_mode = effective_mode(rest_mode, &config, false, false, false);
         let controller = Box::new(WindowController {
             hwnd,
+            settings_hwnd: None,
+            settings_dpi_scale: active_mon.dpi_scale,
+            settings_state: DetachedSettingsState::default(),
             config,
             monitors,
             requested_mode: rest_mode,
-            settings_return_mode: IslandMode::Expanded,
             audio_devices_return_mode: IslandMode::Expanded,
             media_state: MediaDisplayState::default(),
             fullscreen_active: false,
@@ -444,7 +488,6 @@ impl IslandWindow {
             timeline_drag_ratio: None,
             dragging_volume: false,
             volume_drag_ratio: None,
-            dragging_theme_slider: None,
             drag_render_dirty: false,
             volume_hold_until: None,
             wheel_accum: WheelVolumeAccumulator::default(),
@@ -485,6 +528,7 @@ impl IslandWindow {
             update_rx: None,
             available_update: None,
             downloading_release: None,
+            update_status_text: None,
             active_notice: None,
             update_in_progress: false,
             anti_watcher: Some(anti_watcher),
@@ -495,14 +539,17 @@ impl IslandWindow {
             anti_spinner_phase: 0.0,
             notification_worker,
             known_notify_apps: Vec::new(),
+            scanning_apps: false,
             app_notif_queue: VecDeque::with_capacity(MAX_APP_NOTIF_QUEUE),
             app_notif_index: 0,
             app_notif_return_mode: rest_mode,
             shelf,
+            shelf_count_worker,
             shelf_drop_rx,
             drop_target_registered,
             shelf_auto_opened_by_drag: false,
             shelf_drag_candidate: None,
+            resources_released: false,
         });
 
         unsafe {
@@ -543,6 +590,11 @@ impl Drop for IslandWindow {
 
 impl WindowController {
     pub(super) fn release_resources(&mut self) {
+        if self.resources_released {
+            return;
+        }
+        self.resources_released = true;
+        self.close_settings_window();
         self.cancel_auto_collapse();
         self.cancel_compact_to_notch();
         self.cancel_hud_expire();
@@ -559,12 +611,16 @@ impl WindowController {
                 let _ = RevokeDragDrop(self.hwnd);
             }
         }
+        if self.config.shelf_clear_on_exit {
+            let _ = self.shelf.clear_all_from_shelf();
+        }
         save_shelf_state(&self.shelf);
         if let Some(handle) = self.power_notify_handle.take() {
             unsafe {
                 let _ = UnregisterPowerSettingNotification(handle);
             }
         }
+        self.shelf_count_worker.take();
         self.fg_hook.take();
         self.notification_worker.take();
         self.anti_watcher.take();
@@ -575,8 +631,9 @@ impl WindowController {
 
     pub(super) fn shutdown_and_destroy(&mut self) {
         self.release_resources();
-        unsafe {
-            let _ = DestroyWindow(self.hwnd);
+        // Hoãn DestroyWindow sang thông điệp WM_CLOSE để không giải phóng Box<WindowController> khi vẫn đang giữ `&mut`.
+        if unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
+            unsafe { PostQuitMessage(0) };
         }
     }
 
@@ -731,6 +788,12 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_APP_SHELF_COUNT => {
+            if let Some(ctrl) = get_controller_mut(hwnd) {
+                ctrl.handle_shelf_count_results();
+            }
+            LRESULT(0)
+        }
         WM_POWERBROADCAST => {
             let event = wparam.0 as u32;
             if event == PBT_POWERSETTINGCHANGE && lparam.0 != 0 {
@@ -833,7 +896,6 @@ unsafe extern "system" fn window_proc(
             if let Some(ctrl) = get_controller_mut(hwnd) {
                 let cursor = if ctrl.dragging_timeline
                     || ctrl.dragging_volume
-                    || ctrl.dragging_theme_slider.is_some()
                     || ctrl.shelf_drag_candidate.is_some()
                     || ctrl.hovered_action.is_some()
                     || ctrl.hovered_header
@@ -865,10 +927,18 @@ unsafe extern "system" fn window_proc(
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                start_shelf_drag_out(&paths);
+                let dropped_ok = start_shelf_drag_out(&paths);
                 if let Some(ctrl) = get_controller_mut(hwnd) {
-                    ctrl.finish_shelf_drag_out();
+                    ctrl.finish_shelf_drag_out_outcome(&paths, dropped_ok);
                 }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let open_path =
+                get_controller_mut(hwnd).and_then(|ctrl| ctrl.handle_left_double_click(lparam));
+            if let Some(path) = open_path {
+                let _ = open_shelf_item_path(&path);
             }
             LRESULT(0)
         }
@@ -942,7 +1012,6 @@ unsafe extern "system" fn window_proc(
                             IslandMode::Expanded
                                 | IslandMode::AntiExpanded
                                 | IslandMode::AppNotification
-                                | IslandMode::Settings
                                 | IslandMode::AudioDevices
                                 | IslandMode::Notice
                         );
@@ -970,30 +1039,13 @@ unsafe extern "system" fn window_proc(
             if let Some(ctrl) = get_controller_mut(hwnd) {
                 match cmd_id {
                     IDM_TOGGLE_VISIBLE => ctrl.toggle_visibility_from_tray(),
-                    IDM_OPEN_SETTINGS => {
-                        ctrl.dismiss_notice_state_quiet();
-                        ctrl.cancel_compact_to_notch();
-                        ctrl.cancel_auto_collapse();
-                        ctrl.settings_return_mode = match ctrl.requested_mode {
-                            IslandMode::Expanded => IslandMode::Expanded,
-                            IslandMode::AntiExpanded => IslandMode::AntiExpanded,
-                            _ => ctrl.collapsed_rest_mode(),
-                        };
-                        ctrl.config.visible = true;
-                        ctrl.anti_hooks_installed = are_anti_hooks_installed();
-                        ctrl.requested_mode = IslandMode::Settings;
-                        ctrl.sync_fullscreen_timer();
-                        ctrl.apply_target_and_render();
-                        ctrl.update_tray_tooltip();
-                        save_config(&ctrl.config);
-                    }
+                    IDM_OPEN_SETTINGS => ctrl.open_settings_window(),
                     IDM_TOGGLE_EXPANDED => {
                         ctrl.dismiss_notice_state_quiet();
                         ctrl.config.visible = true;
                         ctrl.requested_mode = match ctrl.requested_mode {
                             IslandMode::Expanded
                             | IslandMode::AntiExpanded
-                            | IslandMode::Settings
                             | IslandMode::AudioDevices
                             | IslandMode::Notice => {
                                 ctrl.cancel_auto_collapse();
@@ -1061,6 +1113,15 @@ unsafe extern "system" fn window_proc(
                 && let Some(ctrl) = get_controller_mut(hwnd)
             {
                 ctrl.release_resources();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Some(ctrl) = get_controller_mut(hwnd) {
+                ctrl.release_resources();
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }

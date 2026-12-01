@@ -9,12 +9,13 @@ pub use animator::{
     target_dimensions_for_view, target_top_for_mode,
 };
 pub use hitboxes::{
-    MAX_SHELF_VISIBLE_ROWS, fill_anti_expanded_hitboxes, fill_app_notification_hitboxes,
-    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_expanded_media_hitboxes,
-    fill_interactive_hitboxes, fill_notice_hitboxes, fill_shelf_hitboxes,
-    fill_volume_hud_hitboxes, left_anti_pill_rect, pill_contains_dip, settings_section_tops,
-    settings_slider_track_rect, shelf_contains_dip, shelf_pill_rect,
-    should_close_subview_on_header_click,
+    MAX_SHELF_VISIBLE_ROWS, SettingsWindowMetrics, fill_anti_expanded_hitboxes,
+    fill_app_notification_hitboxes, fill_audio_devices_hitboxes, fill_compact_media_hitboxes,
+    fill_detached_settings_hitboxes, fill_expanded_media_hitboxes, fill_interactive_hitboxes,
+    fill_notice_hitboxes, fill_shelf_hitboxes, fill_volume_hud_hitboxes, pill_contains_dip,
+    secondary_anti_pill_rect, settings_slider_hit_bounds, settings_slider_track_rect,
+    settings_theme_preview_grid_rects, settings_titlebar_drag_allowed, settings_window_metrics,
+    shelf_contains_dip, shelf_pill_rect_with_position, should_close_subview_on_header_click,
     should_collapse_expanded_on_blank_click, should_collapse_shelf_on_header_click,
     timeline_ratio_for_x, timeline_seek_hit_bounds, volume_seek_hit_bounds,
 };
@@ -40,6 +41,22 @@ pub enum MediaSwitchMode {
     #[default]
     AutoFollow,
     Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShelfPosition {
+    #[default]
+    Right,
+    Left,
+}
+
+impl ShelfPosition {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Right => "Bên phải",
+            Self::Left => "Bên trái",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +88,139 @@ pub enum IslandMode {
     Expanded,
     AntiExpanded,
     AppNotification,
-    Settings,
     AudioDevices,
     Notice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Display,
+    HudAudio,
+    Notifications,
+    Shelf,
+    Theme,
+    AntiSystem,
+    Update,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 7] = [
+        Self::Display,
+        Self::HudAudio,
+        Self::Notifications,
+        Self::Shelf,
+        Self::Theme,
+        Self::AntiSystem,
+        Self::Update,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Display => "Hiển thị",
+            Self::HudAudio => "HUD & Âm thanh",
+            Self::Notifications => "Thông báo",
+            Self::Shelf => "Khay tệp",
+            Self::Theme => "Theme ảnh",
+            Self::AntiSystem => "Anti & Hệ thống",
+            Self::Update => "Cập nhật",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreviewMode {
+    #[default]
+    All,
+    Compact,
+    Expanded,
+    Notification,
+    Anti,
+    Hud,
+    AudioDevices,
+}
+
+impl ThemePreviewMode {
+    pub const ALL: [Self; 7] = [
+        Self::All,
+        Self::Compact,
+        Self::Expanded,
+        Self::Notification,
+        Self::Anti,
+        Self::Hud,
+        Self::AudioDevices,
+    ];
+
+    pub const SINGLE_MODES: [Self; 6] = [
+        Self::Compact,
+        Self::Expanded,
+        Self::Notification,
+        Self::Anti,
+        Self::Hud,
+        Self::AudioDevices,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::Compact => "Thu gọn",
+            Self::Expanded => "Mở rộng",
+            Self::Notification => "Thông báo",
+            Self::Anti => "Anti",
+            Self::Hud => "HUD",
+            Self::AudioDevices => "Thiết bị",
+        }
+    }
+
+    pub const fn crop_target_size(self) -> (f32, f32) {
+        match self {
+            Self::All | Self::Expanded => (424.0, 160.0),
+            Self::Compact => (304.0, 38.0),
+            Self::Notification => (392.0, 108.0),
+            Self::Anti => (380.0, 108.0),
+            Self::Hud => (312.0, 40.0),
+            Self::AudioDevices => (424.0, 196.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DetachedSettingsState {
+    pub open: bool,
+    pub tab: SettingsTab,
+    pub theme_preview: ThemePreviewMode,
+    pub anti_preview_source: crate::anti::AntiSource,
+    pub anti_preview_state: crate::anti::AntiAgentState,
+    pub has_available_update: bool,
+    pub width_dip: f32,
+    pub height_dip: f32,
+    pub maximized: bool,
+    pub scroll_dip: f32,
+    pub max_scroll_dip: f32,
+    pub hovered_action: Option<UiAction>,
+    pub pressed_action: Option<UiAction>,
+    pub dragging_slider: Option<UiAction>,
+}
+
+impl Default for DetachedSettingsState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: SettingsTab::Display,
+            theme_preview: ThemePreviewMode::All,
+            anti_preview_source: crate::anti::AntiSource::AgyCli,
+            anti_preview_state: crate::anti::AntiAgentState::Coding,
+            has_available_update: false,
+            width_dip: SETTINGS_RESTORE_W_DIP,
+            height_dip: SETTINGS_RESTORE_H_DIP,
+            maximized: false,
+            scroll_dip: 0.0,
+            max_scroll_dip: 0.0,
+            hovered_action: None,
+            pressed_action: None,
+            dragging_slider: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,8 +244,16 @@ pub struct IslandNoticeView<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
     OpenSettings,
+    SelectSettingsTab(SettingsTab),
+    SelectThemePreview(ThemePreviewMode),
+    SelectAntiPreviewSource(crate::anti::AntiSource),
+    SelectAntiPreviewState(crate::anti::AntiAgentState),
+    ToggleSettingsMaximize,
+    CloseSettingsWindow,
     OpenAudioDevices,
     SelectAudioDevice(usize),
+    SelectMonitor(usize),
+    ToggleAppNotification(usize),
     NoticePrimary,
     NoticeSecondary,
     BackToMedia,
@@ -124,17 +279,25 @@ pub enum UiAction {
     ToggleThemeAccent,
     SeekThemeBlur,
     SeekThemeDarkOverlay,
+    DragThemeCropBox,
+    SeekThemeFocusX,
+    SeekThemeFocusY,
+    SeekThemeZoom,
+    ResetThemeCrop,
     FocusAntiWindow,
     DismissAnti,
     SelectSecondaryAnti,
     ToggleAutoHideIdle,
     ToggleAutoHideFullscreen,
     ToggleVisualizer,
+    ToggleNotifications,
+    ScanInstalledApps,
     ToggleAutostart,
     ToggleAntiMonitor,
     ToggleAntiHooks,
     CheckUpdate,
-    CycleMonitor,
+    InstallAvailableUpdate,
+    OpenReleasesPage,
     HideIsland,
     ExitApp,
     ToggleShelf,
@@ -143,6 +306,14 @@ pub enum UiAction {
     ShelfDeleteAll,
     ShelfDragItem(usize),
     ShelfClose,
+    ToggleShelfEnabled,
+    ToggleShelfAutoHideEmpty,
+    ToggleShelfPosition,
+    ToggleShelfThemeBg,
+    ToggleShelfAutoCloseAfterDrag,
+    ToggleShelfAutoClearAfterDrag,
+    ToggleShelfClearOnExit,
+    ToggleShelfDoubleClickOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -308,6 +479,17 @@ pub struct AppConfig {
     pub theme_accent_enabled: bool,
     pub theme_blur_px: u8,
     pub theme_dark_overlay_pct: u8,
+    pub theme_focus_x: u8,
+    pub theme_focus_y: u8,
+    pub theme_zoom_pct: u8,
+    pub shelf_enabled: bool,
+    pub shelf_auto_hide_empty: bool,
+    pub shelf_position: ShelfPosition,
+    pub shelf_theme_bg_enabled: bool,
+    pub shelf_auto_close_after_drag: bool,
+    pub shelf_auto_clear_after_drag: bool,
+    pub shelf_clear_on_exit: bool,
+    pub shelf_double_click_open: bool,
     pub autostart: bool,
     pub monitor_index: usize,
 }
@@ -331,8 +513,19 @@ impl Default for AppConfig {
             custom_theme_file: None,
             theme_bg_enabled: true,
             theme_accent_enabled: true,
-            theme_blur_px: 14,
+            theme_blur_px: 0,
             theme_dark_overlay_pct: 45,
+            theme_focus_x: 50,
+            theme_focus_y: 50,
+            theme_zoom_pct: 100,
+            shelf_enabled: true,
+            shelf_auto_hide_empty: false,
+            shelf_position: ShelfPosition::Right,
+            shelf_theme_bg_enabled: false,
+            shelf_auto_close_after_drag: false,
+            shelf_auto_clear_after_drag: false,
+            shelf_clear_on_exit: false,
+            shelf_double_click_open: true,
             autostart: false,
             monitor_index: 0,
         }
@@ -340,8 +533,10 @@ impl Default for AppConfig {
 }
 
 /// Kích thước cố định tối đa của bề mặt SwapChain (DIP) đủ chứa Dynamic Island căn giữa và File Shelf cạnh phải trên màn FHD.
-pub const MAX_SURFACE_WIDTH_DIP: f32 = 1040.0;
-pub const MAX_SURFACE_HEIGHT_DIP: f32 = 676.0;
+pub const MAX_SURFACE_WIDTH_DIP: f32 = 1160.0;
+pub const MAX_SURFACE_HEIGHT_DIP: f32 = 340.0;
+pub const SETTINGS_RESTORE_W_DIP: f32 = 1040.0;
+pub const SETTINGS_RESTORE_H_DIP: f32 = 680.0;
 pub const TOP_MARGIN_DIP: f32 = 6.0;
 pub const MAX_AUDIO_DEVICES_VISIBLE: usize = 5;
 

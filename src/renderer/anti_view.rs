@@ -154,6 +154,7 @@ impl IslandRenderer {
                 has_backdrop,
                 false,
                 45,
+                (50, 50, 100),
                 false,
                 emphasis.as_ref(),
             );

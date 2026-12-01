@@ -198,6 +198,7 @@ impl WindowController {
         self.update_in_progress = true;
         self.downloading_release = Some(release.clone());
         let tag = release.version_tag.clone();
+        self.update_status_text = Some(format!("Đang tải và xác thực tệp cài đặt cho {tag}..."));
         self.update_rx = Some(download_and_stage_update_async(self.hwnd, release));
         self.update_tray_tooltip();
         self.show_notice(
@@ -210,6 +211,7 @@ impl WindowController {
             NoticeSecondaryRole::Dismiss,
             false,
         );
+        self.render_settings_window_if_open();
     }
 
     pub(super) fn handle_check_update_command(&mut self) {
@@ -231,12 +233,21 @@ impl WindowController {
                     false,
                 );
             }
+            self.render_settings_window_if_open();
             return;
         }
         if let Some(release) = self.available_update.clone() {
+            self.update_status_text = Some(format!(
+                "Đã có phiên bản {} (hiện tại v{APP_VERSION}).",
+                release.version_tag
+            ));
             self.show_update_available_notice(release);
+            self.render_settings_window_if_open();
             return;
         }
+        self.update_status_text = Some(format!(
+            "Đang kết nối GitHub Releases (hiện tại v{APP_VERSION})..."
+        ));
         self.show_notice(
             NoticeKind::Checking,
             "Kiểm tra cập nhật",
@@ -248,6 +259,7 @@ impl WindowController {
             false,
         );
         self.trigger_update_check(false);
+        self.render_settings_window_if_open();
     }
 
     pub(super) fn handle_update_event(&mut self) {
@@ -264,6 +276,11 @@ impl WindowController {
 
         match event {
             UpdaterEvent::CheckUpToDate { silent } => {
+                self.available_update = None;
+                self.settings_state.has_available_update = false;
+                self.update_status_text = Some(format!(
+                    "Bạn đang sử dụng phiên bản mới nhất (v{APP_VERSION})."
+                ));
                 if !silent {
                     self.show_notice(
                         NoticeKind::UpToDate,
@@ -279,18 +296,24 @@ impl WindowController {
             }
             UpdaterEvent::CheckAvailable { release, silent } => {
                 self.available_update = Some(release.clone());
+                self.settings_state.has_available_update = true;
+                self.update_status_text = Some(format!(
+                    "Đã có phiên bản {} (hiện tại v{APP_VERSION}).",
+                    release.version_tag
+                ));
                 self.update_tray_tooltip();
                 let allow_startup_popup = self.config.visible
                     && !self.fullscreen_active
                     && !matches!(
                         self.requested_mode,
-                        IslandMode::Settings | IslandMode::AudioDevices | IslandMode::Notice
+                        IslandMode::AudioDevices | IslandMode::Notice
                     );
                 if !silent || allow_startup_popup {
                     self.show_update_available_notice(release);
                 }
             }
             UpdaterEvent::CheckError { message, silent } => {
+                self.update_status_text = Some(format!("Không thể kiểm tra cập nhật: {message}"));
                 if !silent {
                     self.show_notice(
                         NoticeKind::Error,
@@ -306,6 +329,8 @@ impl WindowController {
             }
             UpdaterEvent::DownloadReadyToRestart => {
                 if let Err(err) = spawn_updated_process() {
+                    self.update_status_text = Some(format!("Không thể khởi chạy bản mới: {err}"));
+                    self.render_settings_window_if_open();
                     let retry_role = failed_release.map_or(
                         NoticeSecondaryRole::RetryCheck,
                         NoticeSecondaryRole::RetryDownload,
@@ -323,8 +348,10 @@ impl WindowController {
                     return;
                 }
                 self.shutdown_and_destroy();
+                return;
             }
             UpdaterEvent::DownloadError { message } => {
+                self.update_status_text = Some(format!("Tải bản cập nhật thất bại: {message}"));
                 let retry_role = failed_release.map_or(
                     NoticeSecondaryRole::RetryCheck,
                     NoticeSecondaryRole::RetryDownload,
@@ -341,6 +368,7 @@ impl WindowController {
                 );
             }
         }
+        self.render_settings_window_if_open();
     }
 
     pub(super) fn schedule_hud_expire(&self) {
@@ -402,7 +430,6 @@ impl WindowController {
             self.requested_mode,
             IslandMode::Expanded
                 | IslandMode::AntiExpanded
-                | IslandMode::Settings
                 | IslandMode::AudioDevices
                 | IslandMode::Notice
         ) {
@@ -798,13 +825,13 @@ impl WindowController {
     pub(super) fn handle_shelf_drag_hover(&mut self, active: bool) {
         if active {
             self.cancel_shelf_drag_leave();
-            if !self.config.visible || self.fullscreen_active {
+            if !self.config.visible || self.fullscreen_active || !self.config.shelf_enabled {
                 return;
             }
             let mut mode_changed = false;
             if matches!(
                 self.current_effective_mode(),
-                IslandMode::Settings | IslandMode::AudioDevices | IslandMode::Notice
+                IslandMode::AudioDevices | IslandMode::Notice
             ) {
                 self.dismiss_notice_state_quiet();
                 self.cancel_auto_collapse();
@@ -863,14 +890,14 @@ impl WindowController {
 
     pub(super) fn handle_shelf_drop_paths(&mut self, paths: Vec<PathBuf>) {
         self.cancel_shelf_drag_leave();
-        if !self.config.visible || self.fullscreen_active {
+        if !self.config.visible || self.fullscreen_active || !self.config.shelf_enabled {
             self.shelf.drag_hover = false;
             self.shelf_auto_opened_by_drag = false;
             return;
         }
         if matches!(
             self.current_effective_mode(),
-            IslandMode::Settings | IslandMode::AudioDevices | IslandMode::Notice
+            IslandMode::AudioDevices | IslandMode::Notice
         ) {
             self.dismiss_notice_state_quiet();
             self.cancel_auto_collapse();
@@ -884,11 +911,30 @@ impl WindowController {
         if keep_open_for_drop {
             self.shelf.open = true;
             if added_total > 0 {
+                if let Some(worker) = &self.shelf_count_worker {
+                    worker.enqueue_pending_dirs(&self.shelf);
+                }
                 save_shelf_state(&self.shelf);
             }
             self.hovered_action = None;
         }
         self.apply_target_and_render();
+    }
+
+    pub(super) fn handle_shelf_count_results(&mut self) {
+        let Some(worker) = &self.shelf_count_worker else {
+            return;
+        };
+        let results = worker.drain_results();
+        let mut updated = false;
+        for res in results {
+            if self.shelf.update_dir_count(&res.path, &res.size_label) {
+                updated = true;
+            }
+        }
+        if updated && self.should_show_shelf() && self.shelf.open {
+            self.render_current_frame();
+        }
     }
 
     pub(super) fn select_media_session_at(&mut self, index: usize) {
@@ -913,6 +959,9 @@ impl WindowController {
         };
         if let Some(assets) = install_custom_theme_from_path(&src_path) {
             self.config.custom_theme_file = Some(assets.file_name.clone());
+            self.config.theme_focus_x = 50;
+            self.config.theme_focus_y = 50;
+            self.config.theme_zoom_pct = 100;
             self.renderer.set_custom_theme(
                 Some(&assets),
                 self.config.theme_blur_px,
@@ -922,6 +971,7 @@ impl WindowController {
             if !self.animator.is_animating() {
                 self.render_current_frame();
             }
+            self.render_settings_window_if_open();
         }
     }
 
@@ -949,15 +999,26 @@ impl WindowController {
         for ev in events {
             match ev {
                 NotificationWorkerEvent::KnownApps(apps) => {
+                    self.scanning_apps = false;
+                    let is_full_scan = apps.len() > 28;
                     for app in apps {
+                        self.renderer
+                            .cache_notification_icon(&app.aumid, app.icon.as_ref());
                         self.register_known_notify_app(app);
+                    }
+                    if is_full_scan {
+                        self.known_notify_apps
+                            .sort_by_key(|a| a.display_name.to_ascii_lowercase());
                     }
                 }
                 NotificationWorkerEvent::NewBatch(batch) => {
                     for item in batch {
+                        self.renderer
+                            .cache_notification_icon(&item.aumid, item.icon.as_ref());
                         self.register_known_notify_app(KnownNotifyApp {
                             aumid: item.aumid.clone(),
                             display_name: item.app_name.clone(),
+                            icon: item.icon.clone(),
                         });
                         if self.config.notifications_enabled
                             && is_app_notification_allowed(
@@ -965,8 +1026,6 @@ impl WindowController {
                                 &self.config.disabled_notify_apps,
                             )
                         {
-                            self.renderer
-                                .cache_notification_icon(&item.aumid, item.icon.as_ref());
                             incoming.push(AppNotificationItem {
                                 db_id: item.db_id,
                                 aumid: item.aumid,
@@ -984,6 +1043,18 @@ impl WindowController {
         if !incoming.is_empty() {
             self.push_app_notifications(incoming);
         }
+        self.render_settings_window_if_open();
+    }
+
+    pub(super) fn request_known_apps_icons_if_needed(&self) {
+        if self.known_notify_apps.is_empty()
+            || self.known_notify_apps.iter().any(|a| a.icon.is_some())
+        {
+            return;
+        }
+        if let Some(worker) = &self.notification_worker {
+            worker.request_known_apps_icons();
+        }
     }
 
     fn register_known_notify_app(&mut self, app: KnownNotifyApp) {
@@ -995,9 +1066,12 @@ impl WindowController {
             if !app.display_name.is_empty() {
                 existing.display_name = app.display_name;
             }
+            if existing.icon.is_none() && app.icon.is_some() {
+                existing.icon = app.icon;
+            }
             return;
         }
-        if self.known_notify_apps.len() < 32 {
+        if self.known_notify_apps.len() < 160 {
             self.known_notify_apps.push(app);
         }
     }
@@ -1020,8 +1094,7 @@ impl WindowController {
         }
         if matches!(
             self.requested_mode,
-            IslandMode::Settings
-                | IslandMode::AudioDevices
+            IslandMode::AudioDevices
                 | IslandMode::AntiExpanded
                 | IslandMode::Notice
         ) {

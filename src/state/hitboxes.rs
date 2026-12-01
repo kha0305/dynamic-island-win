@@ -1,4 +1,7 @@
-use super::{IslandMode, MAX_AUDIO_DEVICES_VISIBLE, PillRectDip, UiAction, UiHitbox, UiRectDip};
+use super::{
+    DetachedSettingsState, IslandMode, MAX_AUDIO_DEVICES_VISIBLE, PillRectDip, SettingsTab,
+    ShelfPosition, ThemePreviewMode, UiAction, UiHitbox, UiRectDip,
+};
 
 pub const MAX_MEDIA_SESSION_CHIPS: usize = 4;
 
@@ -9,7 +12,6 @@ pub fn fill_interactive_hitboxes(pill: PillRectDip, mode: IslandMode, out: &mut 
         IslandMode::Expanded => fill_expanded_hitboxes(pill, out),
         IslandMode::AntiExpanded => fill_anti_expanded_hitboxes(pill, out),
         IslandMode::AppNotification => fill_app_notification_hitboxes(pill, false, out),
-        IslandMode::Settings => fill_settings_hitboxes(pill, out),
         IslandMode::AudioDevices => fill_audio_devices_hitboxes(pill, 0, out),
         IslandMode::Notice => fill_notice_hitboxes(pill, false, out),
         _ => {}
@@ -409,281 +411,761 @@ pub fn should_collapse_shelf_on_header_click(
         && up_pos.1 < header_limit_y
 }
 
-pub fn settings_section_tops(pill: PillRectDip) -> [f32; 4] {
-    [
-        pill.top + 39.0,
-        pill.top + 132.0,
-        pill.top + 263.0,
-        pill.top + 473.0,
-    ]
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsWindowMetrics {
+    pub win_w: f32,
+    pub win_h: f32,
+    pub title_h: f32,
+    pub sidebar_right: f32,
+    pub content_view: UiRectDip,
+    pub btn_hide_island: UiRectDip,
+    pub btn_maximize: UiRectDip,
+    pub btn_close: UiRectDip,
+    pub btn_exit: UiRectDip,
+}
+
+pub fn settings_window_metrics(win_w: f32, win_h: f32) -> SettingsWindowMetrics {
+    let w = win_w.max(600.0);
+    let h = win_h.max(420.0);
+    let title_h = 46.0;
+    let sidebar_w = (w * 0.23).clamp(178.0, 224.0);
+    let content_left = sidebar_w + 18.0;
+    let content_right = (w - 22.0).max(content_left + 320.0);
+    SettingsWindowMetrics {
+        win_w: w,
+        win_h: h,
+        title_h,
+        sidebar_right: sidebar_w,
+        content_view: UiRectDip {
+            left: content_left,
+            top: title_h + 12.0,
+            right: content_right,
+            bottom: (h - 14.0).max(title_h + 180.0),
+        },
+        btn_hide_island: UiRectDip {
+            left: w - 178.0,
+            top: 10.0,
+            right: w - 82.0,
+            bottom: 36.0,
+        },
+        btn_maximize: UiRectDip {
+            left: w - 74.0,
+            top: 10.0,
+            right: w - 46.0,
+            bottom: 36.0,
+        },
+        btn_close: UiRectDip {
+            left: w - 40.0,
+            top: 10.0,
+            right: w - 12.0,
+            bottom: 36.0,
+        },
+        btn_exit: UiRectDip {
+            left: 14.0,
+            top: h - 50.0,
+            right: sidebar_w - 6.0,
+            bottom: h - 16.0,
+        },
+    }
+}
+
+pub fn settings_titlebar_drag_allowed(win_w: f32, win_h: f32, x_dip: f32, y_dip: f32) -> bool {
+    let m = settings_window_metrics(win_w, win_h);
+    y_dip >= 0.0
+        && y_dip <= m.title_h
+        && x_dip >= 0.0
+        && x_dip <= m.win_w
+        && !m.btn_hide_island.contains(x_dip, y_dip)
+        && !m.btn_maximize.contains(x_dip, y_dip)
+        && !m.btn_close.contains(x_dip, y_dip)
 }
 
 pub fn settings_slider_track_rect(card: UiRectDip) -> UiRectDip {
     let cy = card.top + card.height() * 0.5;
     let half_h = 2.5;
     UiRectDip {
-        left: card.left + 104.0,
+        left: card.left + 108.0,
         top: cy - half_h,
-        right: (card.right - 52.0).max(card.left + 140.0),
+        right: (card.right - 56.0).max(card.left + 148.0),
         bottom: cy + half_h,
     }
 }
 
-fn fill_settings_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
-    let pad_x = 16.0;
-    let gap = 6.0;
-    let inner_left = pill.left + pad_x;
-    let inner_right = pill.left + pill.width - pad_x;
-    let col_w = ((inner_right - inner_left - gap) * 0.5).max(80.0);
+pub fn settings_slider_hit_bounds(card: UiRectDip) -> UiRectDip {
+    let track = settings_slider_track_rect(card);
+    UiRectDip {
+        left: (track.left - 18.0).max(card.left),
+        top: card.top,
+        right: (track.right + 18.0).min(card.right),
+        bottom: card.bottom,
+    }
+}
 
-    let back_btn = UiRectDip {
-        left: inner_right - 74.0,
-        top: pill.top + 10.0,
-        right: inner_right,
-        bottom: pill.top + 34.0,
+pub fn settings_theme_preview_grid_rects(
+    stage: UiRectDip,
+    mode: ThemePreviewMode,
+) -> (Vec<UiHitbox>, Option<UiRectDip>) {
+    if mode != ThemePreviewMode::All {
+        return (Vec::new(), Some(stage));
+    }
+    let cols = if stage.width() >= 760.0 { 3 } else { 2 };
+    let rows = ThemePreviewMode::SINGLE_MODES.len().div_ceil(cols);
+    let gap = 8.0;
+    let cell_w = ((stage.width() - gap * (cols - 1) as f32) / cols as f32).max(90.0);
+    let cell_h = ((stage.height() - gap * (rows - 1) as f32) / rows as f32).max(52.0);
+    let mut cells = Vec::with_capacity(ThemePreviewMode::SINGLE_MODES.len());
+    for (i, m) in ThemePreviewMode::SINGLE_MODES.iter().enumerate() {
+        let r = i / cols;
+        let c = i % cols;
+        let left = stage.left + c as f32 * (cell_w + gap);
+        let top = stage.top + r as f32 * (cell_h + gap);
+        cells.push(UiHitbox {
+            rect: UiRectDip {
+                left,
+                top,
+                right: left + cell_w,
+                bottom: top + cell_h,
+            },
+            action: UiAction::SelectThemePreview(*m),
+        });
+    }
+    (cells, None)
+}
+
+fn push_clipped_hitbox(out: &mut Vec<UiHitbox>, view: UiRectDip, rect: UiRectDip, action: UiAction) {
+    let clipped = UiRectDip {
+        left: rect.left.max(view.left),
+        top: rect.top.max(view.top),
+        right: rect.right.min(view.right),
+        bottom: rect.bottom.min(view.bottom),
     };
+    if clipped.right > clipped.left + 1.0 && clipped.bottom > clipped.top + 1.0 {
+        out.push(UiHitbox {
+            rect: clipped,
+            action,
+        });
+    }
+}
 
-    let row_h = 32.0;
-    let row1_top = pill.top + 55.0;
-    let row2_top = row1_top + row_h + gap;
-    let row3_top = pill.top + 148.0;
-    let row4_top = row3_top + row_h + gap;
-    let row5_top = row4_top + row_h + gap;
-    let theme_top = pill.top + 279.0;
-    let theme_h = 42.0;
-    let t_sub_h = 30.0;
-    let t_bg_top = theme_top + theme_h + 6.0;
-    let t_acc_top = t_bg_top + t_sub_h + 5.0;
-    let t_blur_top = t_acc_top + t_sub_h + 5.0;
-    let t_dark_top = t_blur_top + t_sub_h + 5.0;
-    let row6_top = pill.top + 489.0;
-    let row7_top = row6_top + row_h + gap;
-    let row8_top = row7_top + row_h + gap;
-    let bottom_h = 32.0;
-    let footer_top = row8_top + row_h + 7.0;
+fn push_two_col_row(
+    out: &mut Vec<UiHitbox>,
+    view: UiRectDip,
+    top: f32,
+    row_h: f32,
+    left_action: UiAction,
+    right_action: UiAction,
+) {
+    let gap = 8.0;
+    let col_w = ((view.width() - gap) * 0.5).max(120.0);
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left,
+            top,
+            right: view.left + col_w,
+            bottom: top + row_h,
+        },
+        left_action,
+    );
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left + col_w + gap,
+            top,
+            right: view.right,
+            bottom: top + row_h,
+        },
+        right_action,
+    );
+}
 
+fn fill_settings_display_tab(
+    view: UiRectDip,
+    scroll: f32,
+    monitor_count: usize,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    let mut y = view.top + 22.0 - scroll;
+    let row_h = 34.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleAutoHideIdle,
+        UiAction::ToggleAutoHideFullscreen,
+    );
+    y += row_h + 8.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleNotchCollapse,
+        UiAction::ToggleVisualizer,
+    );
+    y += row_h + 26.0;
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left,
+            top: y,
+            right: view.right,
+            bottom: y + row_h,
+        },
+        UiAction::ToggleMediaSwitchMode,
+    );
+    y += row_h + 26.0;
+    let count = monitor_count.max(1);
+    for idx in 0..count {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + row_h,
+            },
+            UiAction::SelectMonitor(idx),
+        );
+        y += row_h + 6.0;
+    }
+    (y + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_hud_tab(
+    view: UiRectDip,
+    scroll: f32,
+    audio_device_count: usize,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    let mut y = view.top + 22.0 - scroll;
+    let row_h = 34.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleHudVolume,
+        UiAction::ToggleHudWheel,
+    );
+    y += row_h + 8.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleHudPower,
+        UiAction::ToggleHudDevice,
+    );
+    y += row_h + 28.0;
+    for idx in 0..audio_device_count {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + 38.0,
+            },
+            UiAction::SelectAudioDevice(idx),
+        );
+        y += 44.0;
+    }
+    if audio_device_count == 0 {
+        y += 38.0;
+    }
+    (y + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_shelf_tab(view: UiRectDip, scroll: f32, out: &mut Vec<UiHitbox>) -> f32 {
+    let mut y = view.top + 22.0 - scroll;
+    let row_h = 34.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleShelfEnabled,
+        UiAction::ToggleShelfAutoHideEmpty,
+    );
+    y += row_h + 8.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleShelfPosition,
+        UiAction::ToggleShelfThemeBg,
+    );
+    y += row_h + 28.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleShelfDoubleClickOpen,
+        UiAction::ToggleShelfAutoCloseAfterDrag,
+    );
+    y += row_h + 8.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleShelfAutoClearAfterDrag,
+        UiAction::ToggleShelfClearOnExit,
+    );
+    y += row_h;
+    (y + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_notif_tab(
+    view: UiRectDip,
+    scroll: f32,
+    notify_app_count: usize,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    let mut y = view.top + 22.0 - scroll;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        36.0,
+        UiAction::ToggleNotifications,
+        UiAction::ScanInstalledApps,
+    );
+    y += 36.0 + 28.0;
+    for idx in 0..notify_app_count {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + 38.0,
+            },
+            UiAction::ToggleAppNotification(idx),
+        );
+        y += 44.0;
+    }
+    if notify_app_count == 0 {
+        y += 44.0;
+    }
+    (y + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_theme_tab(
+    view: UiRectDip,
+    scroll: f32,
+    preview_mode: ThemePreviewMode,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    let mut y = view.top + 4.0 - scroll;
+    let preview_h = (view.height() * 0.50).clamp(212.0, 440.0);
+    let preview_box = UiRectDip {
+        left: view.left,
+        top: y,
+        right: view.right,
+        bottom: y + preview_h,
+    };
+    let bar_top = preview_box.top + 8.0;
+    let bar_h = 24.0;
+    let gap = 5.0;
+    let chip_w = ((preview_box.width() - 16.0 - gap * 6.0) / 7.0).max(46.0);
+    for (i, mode) in ThemePreviewMode::ALL.iter().enumerate() {
+        let left = preview_box.left + 8.0 + i as f32 * (chip_w + gap);
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left,
+                top: bar_top,
+                right: left + chip_w,
+                bottom: bar_top + bar_h,
+            },
+            UiAction::SelectThemePreview(*mode),
+        );
+    }
+    let stage = UiRectDip {
+        left: preview_box.left + 10.0,
+        top: bar_top + bar_h + 8.0,
+        right: preview_box.right - 10.0,
+        bottom: preview_box.bottom - 10.0,
+    };
+    let (cells, _) = settings_theme_preview_grid_rects(stage, preview_mode);
+    for cell in cells {
+        push_clipped_hitbox(out, view, cell.rect, cell.action);
+    }
+
+    y += preview_h + 10.0;
+    let file_h = 42.0;
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left,
+            top: y,
+            right: view.right - 84.0,
+            bottom: y + file_h,
+        },
+        UiAction::ChooseThemeImage,
+    );
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.right - 76.0,
+            top: y,
+            right: view.right,
+            bottom: y + file_h,
+        },
+        UiAction::ClearThemeImage,
+    );
+    y += file_h + 8.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        34.0,
+        UiAction::ToggleThemeBg,
+        UiAction::ToggleThemeAccent,
+    );
+    y += 42.0;
+    if view.width() >= 760.0 {
+        push_two_col_row(
+            out,
+            view,
+            y,
+            34.0,
+            UiAction::SeekThemeBlur,
+            UiAction::SeekThemeDarkOverlay,
+        );
+        y += 42.0;
+    } else {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + 32.0,
+            },
+            UiAction::SeekThemeBlur,
+        );
+        y += 38.0;
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + 32.0,
+            },
+            UiAction::SeekThemeDarkOverlay,
+        );
+        y += 38.0;
+    }
+
+    if view.width() >= 680.0 {
+        let crop_w = (view.width() * 0.36).clamp(184.0, 320.0);
+        let crop_h = 146.0;
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.left + crop_w,
+                bottom: y + crop_h,
+            },
+            UiAction::DragThemeCropBox,
+        );
+        let ctrl_left = view.left + crop_w + 12.0;
+        let mut cy = y;
+        for action in [
+            UiAction::SeekThemeFocusX,
+            UiAction::SeekThemeFocusY,
+            UiAction::SeekThemeZoom,
+            UiAction::ResetThemeCrop,
+        ] {
+            push_clipped_hitbox(
+                out,
+                view,
+                UiRectDip {
+                    left: ctrl_left,
+                    top: cy,
+                    right: view.right,
+                    bottom: cy + 32.0,
+                },
+                action,
+            );
+            cy += 38.0;
+        }
+        y += crop_h + 8.0;
+    } else {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + 132.0,
+            },
+            UiAction::DragThemeCropBox,
+        );
+        y += 140.0;
+        for action in [
+            UiAction::SeekThemeFocusX,
+            UiAction::SeekThemeFocusY,
+            UiAction::SeekThemeZoom,
+            UiAction::ResetThemeCrop,
+        ] {
+            push_clipped_hitbox(
+                out,
+                view,
+                UiRectDip {
+                    left: view.left,
+                    top: y,
+                    right: view.right,
+                    bottom: y + 32.0,
+                },
+                action,
+            );
+            y += 38.0;
+        }
+    }
+    (y + scroll - view.top + 4.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_anti_tab(view: UiRectDip, scroll: f32, out: &mut Vec<UiHitbox>) -> f32 {
+    let mut y = view.top + 22.0 - scroll;
+    let row_h = 36.0;
+    push_two_col_row(
+        out,
+        view,
+        y,
+        row_h,
+        UiAction::ToggleAntiMonitor,
+        UiAction::ToggleAntiHooks,
+    );
+    y += row_h + 28.0;
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left,
+            top: y,
+            right: view.right,
+            bottom: y + row_h,
+        },
+        UiAction::ToggleAutostart,
+    );
+    y += row_h + 32.0;
+    let src_cols = crate::anti::AntiSource::PREVIEW_SOURCES.len();
+    let src_gap = 8.0;
+    let src_w = ((view.width() - src_gap * (src_cols - 1) as f32) / src_cols as f32).max(80.0);
+    for (i, src) in crate::anti::AntiSource::PREVIEW_SOURCES.iter().enumerate() {
+        let left = view.left + i as f32 * (src_w + src_gap);
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left,
+                top: y,
+                right: left + src_w,
+                bottom: y + 28.0,
+            },
+            UiAction::SelectAntiPreviewSource(*src),
+        );
+    }
+    y += 36.0;
+    let st_cols = 5usize;
+    let st_gap = 6.0;
+    let st_w = ((view.width() - st_gap * (st_cols - 1) as f32) / st_cols as f32).max(80.0);
+    for (i, st) in crate::anti::AntiAgentState::ALL.iter().enumerate() {
+        let r = i / st_cols;
+        let c = i % st_cols;
+        let left = view.left + c as f32 * (st_w + st_gap);
+        let top = y + r as f32 * 34.0;
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left,
+                top,
+                right: left + st_w,
+                bottom: top + 28.0,
+            },
+            UiAction::SelectAntiPreviewState(*st),
+        );
+    }
+    let stage_bottom = y + 72.0 + 286.0;
+    (stage_bottom + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+fn fill_settings_update_tab(
+    view: UiRectDip,
+    scroll: f32,
+    has_available_update: bool,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    let mut y = view.top + 114.0 - scroll;
+    let row_h = 38.0;
+    if has_available_update {
+        push_two_col_row(
+            out,
+            view,
+            y,
+            row_h,
+            UiAction::CheckUpdate,
+            UiAction::InstallAvailableUpdate,
+        );
+    } else {
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left: view.left,
+                top: y,
+                right: view.right,
+                bottom: y + row_h,
+            },
+            UiAction::CheckUpdate,
+        );
+    }
+    y += row_h + 28.0;
+    push_clipped_hitbox(
+        out,
+        view,
+        UiRectDip {
+            left: view.left,
+            top: y,
+            right: view.right,
+            bottom: y + row_h,
+        },
+        UiAction::OpenReleasesPage,
+    );
+    y += row_h + 32.0;
+    let src_cols = crate::anti::AntiSource::PREVIEW_SOURCES.len();
+    let src_gap = 8.0;
+    let src_w = ((view.width() - src_gap * (src_cols - 1) as f32) / src_cols as f32).max(80.0);
+    for (i, src) in crate::anti::AntiSource::PREVIEW_SOURCES.iter().enumerate() {
+        let left = view.left + i as f32 * (src_w + src_gap);
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left,
+                top: y,
+                right: left + src_w,
+                bottom: y + 28.0,
+            },
+            UiAction::SelectAntiPreviewSource(*src),
+        );
+    }
+    y += 36.0;
+    let st_cols = 5usize;
+    let st_gap = 6.0;
+    let st_w = ((view.width() - st_gap * (st_cols - 1) as f32) / st_cols as f32).max(80.0);
+    for (i, st) in crate::anti::AntiAgentState::ALL.iter().enumerate() {
+        let r = i / st_cols;
+        let c = i % st_cols;
+        let left = view.left + c as f32 * (st_w + st_gap);
+        let top = y + r as f32 * 34.0;
+        push_clipped_hitbox(
+            out,
+            view,
+            UiRectDip {
+                left,
+                top,
+                right: left + st_w,
+                bottom: top + 28.0,
+            },
+            UiAction::SelectAntiPreviewState(*st),
+        );
+    }
+    let stage_bottom = y + 72.0 + 286.0;
+    (stage_bottom + scroll - view.top + 8.0 - view.height()).max(0.0)
+}
+
+pub fn fill_detached_settings_hitboxes(
+    state: &DetachedSettingsState,
+    monitor_count: usize,
+    audio_device_count: usize,
+    notify_app_count: usize,
+    out: &mut Vec<UiHitbox>,
+) -> f32 {
+    out.clear();
+    let m = settings_window_metrics(state.width_dip, state.height_dip);
     out.extend_from_slice(&[
         UiHitbox {
-            rect: back_btn,
-            action: UiAction::BackToMedia,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row1_top,
-                right: inner_left + col_w,
-                bottom: row1_top + row_h,
-            },
-            action: UiAction::ToggleAutoHideIdle,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row1_top,
-                right: inner_right,
-                bottom: row1_top + row_h,
-            },
-            action: UiAction::ToggleAutoHideFullscreen,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row2_top,
-                right: inner_left + col_w,
-                bottom: row2_top + row_h,
-            },
-            action: UiAction::ToggleNotchCollapse,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row2_top,
-                right: inner_right,
-                bottom: row2_top + row_h,
-            },
-            action: UiAction::ToggleVisualizer,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row3_top,
-                right: inner_left + col_w,
-                bottom: row3_top + row_h,
-            },
-            action: UiAction::ToggleHudVolume,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row3_top,
-                right: inner_right,
-                bottom: row3_top + row_h,
-            },
-            action: UiAction::ToggleHudWheel,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row4_top,
-                right: inner_left + col_w,
-                bottom: row4_top + row_h,
-            },
-            action: UiAction::ToggleHudPower,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row4_top,
-                right: inner_right,
-                bottom: row4_top + row_h,
-            },
-            action: UiAction::ToggleHudDevice,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row5_top,
-                right: inner_left + col_w,
-                bottom: row5_top + row_h,
-            },
-            action: UiAction::OpenAudioDevices,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row5_top,
-                right: inner_right,
-                bottom: row5_top + row_h,
-            },
-            action: UiAction::ToggleMediaSwitchMode,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: theme_top,
-                right: inner_right - 68.0,
-                bottom: theme_top + theme_h,
-            },
-            action: UiAction::ChooseThemeImage,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_right - 62.0,
-                top: theme_top,
-                right: inner_right,
-                bottom: theme_top + theme_h,
-            },
-            action: UiAction::ClearThemeImage,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: t_bg_top,
-                right: inner_right,
-                bottom: t_bg_top + t_sub_h,
-            },
-            action: UiAction::ToggleThemeBg,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: t_acc_top,
-                right: inner_right,
-                bottom: t_acc_top + t_sub_h,
-            },
-            action: UiAction::ToggleThemeAccent,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: t_blur_top,
-                right: inner_right,
-                bottom: t_blur_top + t_sub_h,
-            },
-            action: UiAction::SeekThemeBlur,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: t_dark_top,
-                right: inner_right,
-                bottom: t_dark_top + t_sub_h,
-            },
-            action: UiAction::SeekThemeDarkOverlay,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row6_top,
-                right: inner_left + col_w,
-                bottom: row6_top + row_h,
-            },
-            action: UiAction::ToggleAutostart,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row6_top,
-                right: inner_right,
-                bottom: row6_top + row_h,
-            },
-            action: UiAction::CheckUpdate,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row7_top,
-                right: inner_right,
-                bottom: row7_top + row_h,
-            },
-            action: UiAction::CycleMonitor,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: row8_top,
-                right: inner_left + col_w,
-                bottom: row8_top + row_h,
-            },
-            action: UiAction::ToggleAntiMonitor,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: row8_top,
-                right: inner_right,
-                bottom: row8_top + row_h,
-            },
-            action: UiAction::ToggleAntiHooks,
-        },
-        UiHitbox {
-            rect: UiRectDip {
-                left: inner_left,
-                top: footer_top,
-                right: inner_left + col_w,
-                bottom: footer_top + bottom_h,
-            },
+            rect: m.btn_hide_island,
             action: UiAction::HideIsland,
         },
         UiHitbox {
-            rect: UiRectDip {
-                left: inner_left + col_w + gap,
-                top: footer_top,
-                right: inner_right,
-                bottom: footer_top + bottom_h,
-            },
+            rect: m.btn_maximize,
+            action: UiAction::ToggleSettingsMaximize,
+        },
+        UiHitbox {
+            rect: m.btn_close,
+            action: UiAction::CloseSettingsWindow,
+        },
+        UiHitbox {
+            rect: m.btn_exit,
             action: UiAction::ExitApp,
         },
     ]);
+
+    let mut tab_y = m.title_h + 14.0;
+    for tab in SettingsTab::ALL {
+        out.push(UiHitbox {
+            rect: UiRectDip {
+                left: 14.0,
+                top: tab_y,
+                right: m.sidebar_right - 6.0,
+                bottom: tab_y + 36.0,
+            },
+            action: UiAction::SelectSettingsTab(tab),
+        });
+        tab_y += 42.0;
+    }
+
+    let scroll = state.scroll_dip.max(0.0);
+    match state.tab {
+        SettingsTab::Display => fill_settings_display_tab(m.content_view, scroll, monitor_count, out),
+        SettingsTab::HudAudio => fill_settings_hud_tab(m.content_view, scroll, audio_device_count, out),
+        SettingsTab::Notifications => {
+            fill_settings_notif_tab(m.content_view, scroll, notify_app_count, out)
+        }
+        SettingsTab::Shelf => fill_settings_shelf_tab(m.content_view, scroll, out),
+        SettingsTab::Theme => {
+            fill_settings_theme_tab(m.content_view, scroll, state.theme_preview, out)
+        }
+        SettingsTab::AntiSystem => fill_settings_anti_tab(m.content_view, scroll, out),
+        SettingsTab::Update => {
+            fill_settings_update_tab(m.content_view, scroll, state.has_available_update, out)
+        }
+    }
 }
 
 pub const MAX_SHELF_VISIBLE_ROWS: usize = 5;
 
-pub fn shelf_pill_rect(
+pub fn shelf_pill_rect_with_position(
     pill: PillRectDip,
     mode: IslandMode,
     shelf_open: bool,
     item_count: usize,
+    position: ShelfPosition,
 ) -> Option<PillRectDip> {
     if !matches!(
         mode,
@@ -692,7 +1174,6 @@ pub fn shelf_pill_rect(
         return None;
     }
     let gap = 10.0;
-    let raw_left = pill.left + pill.width + gap;
     if !shelf_open {
         let dock_w = if item_count > 0 { 96.0 } else { 88.0 };
         let dock_h = if mode == IslandMode::Slim { 24.0 } else { 28.0 };
@@ -701,7 +1182,12 @@ pub fn shelf_pill_rect(
         } else {
             pill.top + (pill.height.min(40.0) - dock_h) * 0.5
         };
-        let left = raw_left.min(super::MAX_SURFACE_WIDTH_DIP - dock_w - 6.0);
+        let left = match position {
+            ShelfPosition::Right => {
+                (pill.left + pill.width + gap).min(super::MAX_SURFACE_WIDTH_DIP - dock_w - 6.0)
+            }
+            ShelfPosition::Left => (pill.left - gap - dock_w).max(6.0),
+        };
         return Some(PillRectDip {
             left,
             top,
@@ -711,8 +1197,13 @@ pub fn shelf_pill_rect(
         });
     }
 
-    let panel_w = 264.0;
-    let left = raw_left.min(super::MAX_SURFACE_WIDTH_DIP - panel_w - 6.0);
+    let panel_w = 336.0;
+    let left = match position {
+        ShelfPosition::Right => {
+            (pill.left + pill.width + gap).min(super::MAX_SURFACE_WIDTH_DIP - panel_w - 6.0)
+        }
+        ShelfPosition::Left => (pill.left - gap - panel_w).max(6.0),
+    };
     let top = if mode == IslandMode::Slim {
         pill.top.max(2.0)
     } else {
@@ -720,12 +1211,12 @@ pub fn shelf_pill_rect(
     };
     let visible = item_count.min(MAX_SHELF_VISIBLE_ROWS);
     let body_h = if visible == 0 {
-        70.0
+        74.0
     } else {
-        visible as f32 * 32.0 + visible.saturating_sub(1) as f32 * 4.0
+        visible as f32 * 36.0 + visible.saturating_sub(1) as f32 * 5.0
     };
-    let select_bar_h = if visible > 0 { 26.0 } else { 0.0 };
-    let footer_h = if visible > 0 { 36.0 } else { 0.0 };
+    let select_bar_h = if visible > 0 { 28.0 } else { 0.0 };
+    let footer_h = if visible > 0 { 38.0 } else { 0.0 };
     let panel_h = 34.0 + select_bar_h + body_h + footer_h + 10.0;
     Some(PillRectDip {
         left,
@@ -740,7 +1231,11 @@ pub fn shelf_contains_dip(rect: PillRectDip, x_dip: f32, y_dip: f32, margin: f32
     pill_contains_dip(rect, x_dip, y_dip, margin)
 }
 
-pub fn left_anti_pill_rect(pill: PillRectDip, mode: IslandMode) -> Option<PillRectDip> {
+pub fn secondary_anti_pill_rect(
+    pill: PillRectDip,
+    mode: IslandMode,
+    shelf_pos: ShelfPosition,
+) -> Option<PillRectDip> {
     if !matches!(
         mode,
         IslandMode::Slim | IslandMode::Compact | IslandMode::Expanded | IslandMode::AntiExpanded
@@ -750,7 +1245,12 @@ pub fn left_anti_pill_rect(pill: PillRectDip, mode: IslandMode) -> Option<PillRe
     let width = 232.0;
     let height = 40.0;
     let gap = 10.0;
-    let left = (pill.left - gap - width).max(6.0);
+    let left = match shelf_pos {
+        ShelfPosition::Right => (pill.left - gap - width).max(6.0),
+        ShelfPosition::Left => {
+            (pill.left + pill.width + gap).min(super::MAX_SURFACE_WIDTH_DIP - width - 6.0)
+        }
+    };
     let top = if mode == IslandMode::Slim {
         2.0
     } else {
@@ -810,15 +1310,15 @@ pub fn fill_shelf_hitboxes(
         rect: UiRectDip {
             left: inner_left,
             top: select_bar_top,
-            right: inner_left + 126.0,
+            right: inner_left + 136.0,
             bottom: select_bar_top + 22.0,
         },
         action: UiAction::ShelfToggleSelectAll,
     });
 
-    let list_top = select_bar_top + 26.0;
-    let row_h = 32.0;
-    let gap = 4.0;
+    let list_top = select_bar_top + 28.0;
+    let row_h = 36.0;
+    let gap = 5.0;
     let visible = items_len.saturating_sub(scroll).min(MAX_SHELF_VISIBLE_ROWS);
     for vis_idx in 0..visible {
         let actual_idx = scroll + vis_idx;

@@ -3,9 +3,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::mem::{ManuallyDrop, size_of};
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{copy_nonoverlapping, null_mut};
-use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
@@ -24,16 +28,21 @@ use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl, ReleaseStgMedium,
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::{BOOL, HRESULT, Ref, Result as WinResult, implement};
+use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
+use windows::core::{BOOL, HRESULT, PCWSTR, Ref, Result as WinResult, implement};
 
 use crate::config::config_file_path;
+use crate::tray::to_wide_null;
 
 pub const MAX_SHELF_ITEMS: usize = 32;
+pub const MAX_DIR_SCAN_FILES: usize = 10_000;
+const MAX_DIR_SCAN_DIRS: usize = 20_000;
+const FILE_ATTRIBUTE_REPARSE_POINT_FLAG: u32 = 0x0400;
 const SHELF_STORAGE_FILE: &str = "shelf-items.txt";
 pub const WM_APP_SHELF_DROP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 9;
 pub const WM_APP_SHELF_HOVER: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 10;
+pub const WM_APP_SHELF_COUNT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfItem {
@@ -154,6 +163,50 @@ impl ShelfState {
             self.scroll = max_scroll;
         }
     }
+
+    pub fn update_dir_count(&mut self, path: &Path, label: &str) -> bool {
+        let mut changed = false;
+        for item in &mut self.items {
+            if paths_equal_ci(&item.path, path) && item.ext_badge == "DIR" && item.size_label != label {
+                item.size_label = label.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn pending_dir_paths(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .filter(|item| item.ext_badge == "DIR" && item.size_label == "Đang đếm...")
+            .map(|item| item.path.clone())
+            .collect()
+    }
+
+    /// Chỉ xóa các đường dẫn đã kéo ra khỏi khay tạm; không xóa tệp gốc trên đĩa.
+    pub fn remove_paths(&mut self, paths: &[PathBuf]) -> usize {
+        if paths.is_empty() || self.items.is_empty() {
+            return 0;
+        }
+        let before = self.items.len();
+        self.items
+            .retain(|item| !paths.iter().any(|p| paths_equal_ci(&item.path, p)));
+        let removed = before.saturating_sub(self.items.len());
+        if removed > 0 {
+            self.clamp_scroll(MAX_VISIBLE_ROWS_DEFAULT);
+        }
+        removed
+    }
+
+    /// Làm rỗng danh sách trên khay tạm; giữ nguyên toàn bộ tệp gốc trên đĩa.
+    pub fn clear_all_from_shelf(&mut self) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        self.items.clear();
+        self.scroll = 0;
+        true
+    }
 }
 
 const MAX_VISIBLE_ROWS_DEFAULT: usize = 5;
@@ -179,7 +232,7 @@ fn build_shelf_item(raw: &Path) -> Option<ShelfItem> {
             std::borrow::ToOwned::to_owned,
         );
     let size_label = if is_dir {
-        String::from("Thư mục")
+        String::from("Đang đếm...")
     } else if let Some(meta) = metadata {
         format_bytes_compact(meta.len())
     } else {
@@ -204,6 +257,194 @@ fn build_shelf_item(raw: &Path) -> Option<ShelfItem> {
         ext_badge,
         selected: false,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShelfDirStats {
+    pub files: usize,
+    pub bytes: u64,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShelfDirCountResult {
+    pub path: PathBuf,
+    pub size_label: String,
+}
+
+fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT_FLAG) != 0
+}
+
+pub fn count_directory_stats(root: &Path, cancel: &AtomicBool) -> ShelfDirStats {
+    let mut stats = ShelfDirStats::default();
+    let Ok(root_meta) = fs::symlink_metadata(root) else {
+        return stats;
+    };
+    if !root_meta.is_dir() || is_reparse_or_symlink(&root_meta) {
+        return stats;
+    }
+
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited_dirs = 0_usize;
+    while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        visited_dirs += 1;
+        if visited_dirs > MAX_DIR_SCAN_DIRS {
+            stats.truncated = true;
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return stats;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                stats.files += 1;
+                stats.bytes = stats.bytes.saturating_add(meta.len());
+                if stats.files >= MAX_DIR_SCAN_FILES {
+                    stats.truncated = true;
+                    return stats;
+                }
+            }
+        }
+    }
+    stats
+}
+
+fn format_count_vi(n: usize) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn format_dir_stats_label(stats: ShelfDirStats) -> String {
+    let count_str = format_count_vi(stats.files);
+    let size_str = format_bytes_compact(stats.bytes);
+    if stats.truncated {
+        format!("{count_str}+ tệp · {size_str}+")
+    } else {
+        format!("{count_str} tệp · {size_str}")
+    }
+}
+
+pub struct ShelfCountWorker {
+    tx: Option<Sender<PathBuf>>,
+    rx: Receiver<ShelfDirCountResult>,
+    cancel: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ShelfCountWorker {
+    pub fn start(hwnd: HWND) -> Option<Self> {
+        let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
+        let (res_tx, res_rx) = mpsc::channel::<ShelfDirCountResult>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = Arc::clone(&cancel);
+        let hwnd_raw = hwnd.0 as isize;
+
+        let handle = thread::Builder::new()
+            .name(String::from("shelf-dir-counter"))
+            .spawn(move || {
+                while let Ok(dir) = req_rx.recv() {
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let stats = count_directory_stats(&dir, &cancel_bg);
+                    if cancel_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let size_label = format_dir_stats_label(stats);
+                    if res_tx.send(ShelfDirCountResult { path: dir, size_label }).is_ok() {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw as *mut core::ffi::c_void)),
+                                WM_APP_SHELF_COUNT,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            })
+            .ok()?;
+
+        Some(Self {
+            tx: Some(req_tx),
+            rx: res_rx,
+            cancel,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn enqueue_dir(&self, path: &Path) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(path.to_path_buf());
+        }
+    }
+
+    pub fn enqueue_pending_dirs(&self, shelf: &ShelfState) {
+        for path in shelf.pending_dir_paths() {
+            self.enqueue_dir(&path);
+        }
+    }
+
+    pub fn drain_results(&self) -> Vec<ShelfDirCountResult> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.rx.try_recv() {
+            out.push(item);
+        }
+        out
+    }
+}
+
+impl Drop for ShelfCountWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        drop(self.tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+pub fn open_shelf_item_path(path: &Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let verb = to_wide_null("open");
+    let target = to_wide_null(&path.to_string_lossy());
+    let ret = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    (ret.0 as usize) > 32
 }
 
 pub fn format_bytes_compact(bytes: u64) -> String {
@@ -664,7 +905,7 @@ pub fn start_shelf_drag_out(paths: &[PathBuf]) -> bool {
     let drop_src: IDropSource = ShelfDropSource.into();
     let mut effect = DROPEFFECT_NONE;
     let hr = unsafe { DoDragDrop(&data_obj, &drop_src, DROPEFFECT_COPY, &mut effect) };
-    hr == DRAGDROP_S_DROP
+    hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE
 }
 
 #[cfg(test)]
@@ -720,6 +961,41 @@ mod tests {
         if let Some(dir) = p1.parent() {
             let _ = fs::remove_dir(dir);
         }
+    }
+
+    #[test]
+    fn count_directory_stats_recurses_and_caps_at_threshold() {
+        let base = std::env::temp_dir().join(format!("wdi_dircount_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let sub = base.join("nested");
+        fs::create_dir_all(&sub).expect("create temp dirs");
+        fs::write(base.join("a.txt"), vec![b'a'; 100]).expect("write a");
+        fs::write(sub.join("b.bin"), vec![b'b'; 2048]).expect("write b");
+
+        let cancel = AtomicBool::new(false);
+        let stats = count_directory_stats(&base, &cancel);
+        assert_eq!(stats.files, 2);
+        assert_eq!(stats.bytes, 2148);
+        assert!(!stats.truncated);
+        assert_eq!(format_dir_stats_label(stats), "2 tệp · 2 KB");
+
+        let capped = format_dir_stats_label(ShelfDirStats {
+            files: MAX_DIR_SCAN_FILES,
+            bytes: 12 * 1024 * 1024,
+            truncated: true,
+        });
+        assert_eq!(capped, "10.000+ tệp · 12.0 MB+");
+
+        let mut shelf = ShelfState::default();
+        assert_eq!(shelf.add_paths(std::slice::from_ref(&base)), 1);
+        assert_eq!(shelf.items[0].ext_badge, "DIR");
+        assert_eq!(shelf.items[0].size_label, "Đang đếm...");
+        assert!(shelf.update_dir_count(&base, &format_dir_stats_label(stats)));
+        assert_eq!(shelf.items[0].size_label, "2 tệp · 2 KB");
+        assert_eq!(shelf.remove_paths(std::slice::from_ref(&base)), 1);
+        assert!(base.exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

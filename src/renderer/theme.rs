@@ -599,7 +599,7 @@ pub(super) fn create_brushes(ctx: &ID2D1DeviceContext) -> windows::core::Result<
         card_border: make(1.0, 1.0, 1.0, 0.09)?,
         text_primary: make(0.99, 0.99, 1.0, 1.0)?,
         text_secondary: make(0.92, 0.95, 1.0, 0.96)?,
-        text_shadow: make(0.01, 0.015, 0.03, 0.56)?,
+        text_shadow: make(0.01, 0.015, 0.03, 0.78)?,
         accent: make(0.38, 0.85, 1.0, 1.0)?,
         accent_soft: make(0.14, 0.42, 0.62, 0.54)?,
         sys_accent: make(0.38, 0.85, 1.0, 1.0)?,
@@ -656,28 +656,192 @@ pub(super) fn compute_center_crop_rect((w, h): (u32, u32)) -> Option<D2D_RECT_F>
     })
 }
 
-pub(super) fn compute_cover_crop_rect((w, h): (u32, u32), dst_w: f32, dst_h: f32) -> D2D_RECT_F {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CropBoxLayout {
+    pub(crate) img_rect: D2D_RECT_F,
+    pub(crate) frame_rect: D2D_RECT_F,
+    pub(crate) crop_src: D2D_RECT_F,
+}
+
+pub(crate) fn compute_cover_crop_rect_with_focus(
+    (w, h): (u32, u32),
+    dst_w: f32,
+    dst_h: f32,
+    focus_x_pct: u8,
+    focus_y_pct: u8,
+    zoom_pct: u8,
+) -> D2D_RECT_F {
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
-    let target_ratio = (dst_w.max(1.0)) / (dst_h.max(1.0));
+    let target_ratio = dst_w.max(1.0) / dst_h.max(1.0);
     let src_ratio = wf / hf;
-    if src_ratio > target_ratio {
-        let crop_w = hf * target_ratio;
-        let left = (wf - crop_w) * 0.5;
-        D2D_RECT_F {
-            left,
-            top: 0.0,
-            right: left + crop_w,
-            bottom: hf,
-        }
+    let (base_w, base_h) = if src_ratio > target_ratio {
+        (hf * target_ratio, hf)
     } else {
-        let crop_h = wf / target_ratio;
-        let top = (hf - crop_h) * 0.5;
-        D2D_RECT_F {
-            left: 0.0,
-            top,
-            right: wf,
-            bottom: top + crop_h,
+        (wf, wf / target_ratio)
+    };
+    let zoom = (zoom_pct.clamp(25, 250) as f32) / 100.0;
+    let crop_w = (base_w / zoom).max(1.0);
+    let crop_h = (base_h / zoom).max(1.0);
+    let fx = (focus_x_pct.min(100) as f32) / 100.0;
+    let fy = (focus_y_pct.min(100) as f32) / 100.0;
+    let left = (wf - crop_w) * fx;
+    let top = (hf - crop_h) * fy;
+    D2D_RECT_F {
+        left,
+        top,
+        right: left + crop_w,
+        bottom: top + crop_h,
+    }
+}
+
+pub(crate) fn compute_crop_box_layout(
+    (w, h): (u32, u32),
+    dst_w: f32,
+    dst_h: f32,
+    box_rect: D2D_RECT_F,
+    focus_x_pct: u8,
+    focus_y_pct: u8,
+    zoom_pct: u8,
+) -> CropBoxLayout {
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let crop_src =
+        compute_cover_crop_rect_with_focus((w, h), dst_w, dst_h, focus_x_pct, focus_y_pct, zoom_pct);
+    let u_left = crop_src.left.min(0.0);
+    let u_top = crop_src.top.min(0.0);
+    let u_right = crop_src.right.max(wf);
+    let u_bottom = crop_src.bottom.max(hf);
+    let u_w = (u_right - u_left).max(1.0);
+    let u_h = (u_bottom - u_top).max(1.0);
+    let bw = (box_rect.right - box_rect.left).max(1.0);
+    let bh = (box_rect.bottom - box_rect.top).max(1.0);
+    let scale = (bw / u_w).min(bh / u_h);
+    let drawn_w = u_w * scale;
+    let drawn_h = u_h * scale;
+    let ox = box_rect.left + (bw - drawn_w) * 0.5;
+    let oy = box_rect.top + (bh - drawn_h) * 0.5;
+    let to_dip = |ix: f32, iy: f32| (ox + (ix - u_left) * scale, oy + (iy - u_top) * scale);
+    let (il, it) = to_dip(0.0, 0.0);
+    let (ir, ib) = to_dip(wf, hf);
+    let (fl, ft) = to_dip(crop_src.left, crop_src.top);
+    let (fr, fb) = to_dip(crop_src.right, crop_src.bottom);
+    CropBoxLayout {
+        img_rect: D2D_RECT_F {
+            left: il,
+            top: it,
+            right: ir,
+            bottom: ib,
+        },
+        frame_rect: D2D_RECT_F {
+            left: fl,
+            top: ft,
+            right: fr,
+            bottom: fb,
+        },
+        crop_src,
+    }
+}
+
+pub(crate) fn focus_from_crop_box_pointer(
+    (w, h): (u32, u32),
+    (dst_w, dst_h): (f32, f32),
+    box_rect: D2D_RECT_F,
+    (focus_x_pct, focus_y_pct, zoom_pct): (u8, u8, u8),
+    x_dip: f32,
+    y_dip: f32,
+) -> (Option<u8>, Option<u8>) {
+    let wf = w.max(1) as f32;
+    let hf = h.max(1) as f32;
+    let layout = compute_crop_box_layout(
+        (w, h),
+        dst_w,
+        dst_h,
+        box_rect,
+        focus_x_pct,
+        focus_y_pct,
+        zoom_pct,
+    );
+    let crop_w = (layout.crop_src.right - layout.crop_src.left).max(1.0);
+    let crop_h = (layout.crop_src.bottom - layout.crop_src.top).max(1.0);
+    let next_x = axis_focus_from_pointer(
+        wf,
+        crop_w,
+        layout.img_rect.left,
+        layout.img_rect.right,
+        layout.frame_rect.left,
+        layout.frame_rect.right,
+        x_dip,
+    );
+    let next_y = axis_focus_from_pointer(
+        hf,
+        crop_h,
+        layout.img_rect.top,
+        layout.img_rect.bottom,
+        layout.frame_rect.top,
+        layout.frame_rect.bottom,
+        y_dip,
+    );
+    (next_x, next_y)
+}
+
+fn axis_focus_from_pointer(
+    src_span: f32,
+    crop_span: f32,
+    img_min: f32,
+    img_max: f32,
+    frame_min: f32,
+    frame_max: f32,
+    pointer_dip: f32,
+) -> Option<u8> {
+    let slack = src_span - crop_span;
+    if slack > 0.5 {
+        let img_dip = (img_max - img_min).max(1.0);
+        let p_src = ((pointer_dip - img_min) / img_dip).clamp(0.0, 1.0) * src_span;
+        let ratio = ((p_src - crop_span * 0.5) / slack).clamp(0.0, 1.0);
+        return Some((ratio * 100.0).round() as u8);
+    }
+    if slack < -0.5 {
+        let frame_dip = (frame_max - frame_min).max(1.0);
+        let img_dip = (img_max - img_min).max(1.0);
+        let avail = (frame_dip - img_dip).max(1.0);
+        let ratio = ((pointer_dip - frame_min - img_dip * 0.5) / avail).clamp(0.0, 1.0);
+        return Some((ratio * 100.0).round() as u8);
+    }
+    None
+}
+
+pub(super) fn apply_sys_theme_accent(brushes: &BrushPalette, accent: Option<[f32; 3]>) {
+    let (main, soft) = match accent {
+        Some(rgb) => {
+            let [r, g, b] = boost_accent_for_readability(rgb);
+            (
+                D2D1_COLOR_F { r, g, b, a: 1.0 },
+                D2D1_COLOR_F {
+                    r: r * 0.46,
+                    g: g * 0.52,
+                    b: b * 0.62,
+                    a: 0.54,
+                },
+            )
         }
+        None => (
+            D2D1_COLOR_F {
+                r: 0.38,
+                g: 0.85,
+                b: 1.0,
+                a: 1.0,
+            },
+            D2D1_COLOR_F {
+                r: 0.14,
+                g: 0.42,
+                b: 0.62,
+                a: 0.54,
+            },
+        ),
+    };
+    unsafe {
+        brushes.sys_accent.SetColor(&main);
+        brushes.sys_accent_soft.SetColor(&soft);
     }
 }

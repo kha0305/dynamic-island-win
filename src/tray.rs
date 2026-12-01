@@ -184,7 +184,7 @@ impl TrayIcon {
             "Hiện Dynamic Island"
         };
         append_menu_item(menu, IDM_TOGGLE_VISIBLE, toggle_label, false);
-        append_menu_item(menu, IDM_OPEN_SETTINGS, "Cài đặt nhanh", false);
+        append_menu_item(menu, IDM_OPEN_SETTINGS, "Cài đặt", false);
 
         if let Ok(sub_customize) = unsafe { CreatePopupMenu() } {
             let expand_label = if is_expanded {

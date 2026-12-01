@@ -108,7 +108,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         IslandMode::Expanded,
         IslandMode::AntiExpanded,
         IslandMode::AppNotification,
-        IslandMode::Settings,
         IslandMode::AudioDevices,
         IslandMode::Notice,
         IslandMode::Hidden,
@@ -147,7 +146,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             volume_scrub_ratio: None,
             hovered_action: None,
             timeline_scrub_ratio: None,
-            monitor_label: "M1",
             visualizer_phase: 0.4,
             audio_devices: &sample_devices,
             audio_device_scroll: 0,
@@ -156,10 +154,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             current_audio_device_kind: AudioOutputKind::Speaker,
             hud_device_name: None,
             notice: sample_notice,
-            available_update_tag: Some("v0.2.2"),
             anti: None,
             anti_secondary: None,
-            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
             app_notification: sample_notif.as_ref(),
             app_notif_index: 0,
@@ -185,7 +181,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             volume_scrub_ratio: None,
             hovered_action: Some(UiAction::NoticePrimary),
             timeline_scrub_ratio: None,
-            monitor_label: "M1",
             visualizer_phase: 0.0,
             audio_devices: &[],
             audio_device_scroll: 0,
@@ -200,10 +195,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
                 primary_label: "Cập nhật ngay",
                 secondary_label: sec,
             }),
-            available_update_tag: None,
             anti: None,
             anti_secondary: None,
-            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
             app_notification: None,
             app_notif_index: 0,
@@ -260,7 +253,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         volume_scrub_ratio: None,
         hovered_action: None,
         timeline_scrub_ratio: None,
-        monitor_label: "M1",
         visualizer_phase: 0.4,
         audio_devices: &sample_devices,
         audio_device_scroll: 0,
@@ -269,10 +261,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         current_audio_device_kind: AudioOutputKind::Bluetooth,
         hud_device_name: None,
         notice: None,
-        available_update_tag: None,
         anti: None,
         anti_secondary: None,
-        anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
         app_notification: None,
         app_notif_index: 0,
@@ -293,7 +283,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         volume_scrub_ratio: None,
         hovered_action: None,
         timeline_scrub_ratio: None,
-        monitor_label: "M1",
         visualizer_phase: 0.4,
         audio_devices: &sample_devices,
         audio_device_scroll: 0,
@@ -302,10 +291,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         current_audio_device_kind: AudioOutputKind::Bluetooth,
         hud_device_name: None,
         notice: None,
-        available_update_tag: None,
         anti: None,
         anti_secondary: None,
-        anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
         app_notification: None,
         app_notif_index: 0,
@@ -361,7 +348,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         volume_scrub_ratio: None,
         hovered_action: None,
         timeline_scrub_ratio: None,
-        monitor_label: "M1",
         visualizer_phase: 0.4,
         audio_devices: &sample_devices,
         audio_device_scroll: 0,
@@ -370,10 +356,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         current_audio_device_kind: AudioOutputKind::Bluetooth,
         hud_device_name: None,
         notice: None,
-        available_update_tag: None,
         anti: None,
         anti_secondary: None,
-        anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
         app_notification: None,
         app_notif_index: 0,
@@ -404,7 +388,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         volume_scrub_ratio: None,
         hovered_action: None,
         timeline_scrub_ratio: None,
-        monitor_label: "M1",
         visualizer_phase: 0.0,
         audio_devices: &sample_devices,
         audio_device_scroll: 0,
@@ -413,10 +396,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
         current_audio_device_kind: AudioOutputKind::Bluetooth,
         hud_device_name: None,
         notice: None,
-        available_update_tag: None,
         anti: None,
         anti_secondary: None,
-        anti_hooks_installed: false,
         anti_spinner_phase: 0.0,
         app_notification: None,
         app_notif_index: 0,
@@ -474,7 +455,6 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             volume_scrub_ratio: None,
             hovered_action: Some(UiAction::SeekVolume),
             timeline_scrub_ratio: None,
-            monitor_label: "M1",
             visualizer_phase: 0.0,
             audio_devices: &sample_devices,
             audio_device_scroll: 0,
@@ -483,10 +463,8 @@ fn winrt_glass_backdrop_initializes_and_renders() {
             current_audio_device_kind: AudioOutputKind::Headphones,
             hud_device_name: Some("Diamond Stereo"),
             notice: None,
-            available_update_tag: None,
             anti: None,
             anti_secondary: None,
-            anti_hooks_installed: false,
             anti_spinner_phase: 0.0,
             app_notification: None,
             app_notif_index: 0,
@@ -594,10 +572,11 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
     .expect("CreateWindowExW");
 
     let mut renderer = IslandRenderer::new(hwnd, 1.0).expect("IslandRenderer::new");
-    let size_px = compute_surface_size_px(1.0);
+    let win_w = crate::state::SETTINGS_RESTORE_W_DIP;
+    let win_h = crate::state::SETTINGS_RESTORE_H_DIP;
     let bmp_size = D2D_SIZE_U {
-        width: size_px.0 as u32,
-        height: size_px.1 as u32,
+        width: win_w as u32,
+        height: win_h as u32,
     };
     let target_props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -616,62 +595,61 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
     }
     .expect("Create offscreen target bitmap");
     let target_img: ID2D1Image = gpu_bmp.cast().expect("ID2D1Image");
-    let pill = IslandAnimator::new(IslandMode::Settings).current_pill();
     let media = MediaDisplayState::default();
     let default_cfg = AppConfig::default();
-    let input = RenderFrameInput {
-        pill,
-        mode: IslandMode::Settings,
-        pill_opacity: 1.0,
-        content_alpha: 1.0,
-        config: &default_cfg,
-        media: &media,
-        active_hud: None,
-        volume_scrub_ratio: None,
-        hovered_action: None,
-        timeline_scrub_ratio: None,
-        monitor_label: "1 - Chính",
-        visualizer_phase: 0.0,
-        audio_devices: &[],
-        audio_device_scroll: 0,
-        volume_snapshot: VolumeSnapshot::default(),
-        current_audio_device_name: None,
-        current_audio_device_kind: AudioOutputKind::Speaker,
-        hud_device_name: None,
-        notice: None,
-        available_update_tag: None,
-        anti: None,
-        anti_secondary: None,
-        anti_hooks_installed: false,
-        anti_spinner_phase: 0.0,
-        app_notification: None,
-        app_notif_index: 0,
-        app_notif_total: 0,
-        shelf: ShelfRenderInput::default(),
+    let mut det_state = crate::state::DetachedSettingsState {
+        open: true,
+        tab: crate::state::SettingsTab::Theme,
+        theme_preview: crate::state::ThemePreviewMode::All,
+        width_dip: win_w,
+        height_dip: win_h,
+        maximized: false,
+        ..Default::default()
     };
-    let clear = D2D1_COLOR_F {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 0.0,
-    };
-    unsafe {
-        let off_ctx = renderer.d2d_context.clone();
-        let canvas = DrawCanvas {
-            ctx: &off_ctx,
-            scale: 1.0,
-            offset_x_px: 0.0,
-            offset_y_px: 0.0,
+    let render_tab = |r: &mut IslandRenderer, st: &crate::state::DetachedSettingsState| {
+        let s_input = SettingsRenderInput {
+            state: st,
+            dpi_scale: 1.0,
+            config: &default_cfg,
+            monitors: &[],
+            audio_devices: &[],
+            known_apps: &[],
+            scanning_apps: false,
+            available_update_tag: None,
+            update_in_progress: false,
+            update_status_text: None,
+            anti_hooks_installed: false,
+            media: &media,
+            anti: None,
+            volume_snapshot: VolumeSnapshot::default(),
+            current_audio_device_kind: AudioOutputKind::Speaker,
         };
-        off_ctx.SetTarget(&target_img);
-        off_ctx.BeginDraw();
-        off_ctx.SetDpi(96.0, 96.0);
-        off_ctx.SetTransform(&canvas.base_transform());
-        off_ctx.Clear(Some(&clear));
-        renderer.draw_pill_shell(canvas, pill, 1.0, true, false, 45, false, None);
-        renderer.draw_clipped_contents(canvas, &input, 1.0);
-        off_ctx.EndDraw(None, None).expect("EndDraw");
-    }
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        unsafe {
+            let off_ctx = r.d2d_context.clone();
+            let canvas = DrawCanvas {
+                ctx: &off_ctx,
+                scale: 1.0,
+                offset_x_px: 0.0,
+                offset_y_px: 0.0,
+            };
+            off_ctx.SetTarget(&target_img);
+            off_ctx.BeginDraw();
+            off_ctx.SetDpi(96.0, 96.0);
+            off_ctx.SetTransform(&canvas.base_transform());
+            off_ctx.Clear(Some(&clear));
+            r.draw_detached_settings(canvas, &s_input, true);
+            off_ctx.EndDraw(None, None).expect("EndDraw");
+        }
+    };
+    render_tab(&mut renderer, &det_state);
+    det_state.tab = crate::state::SettingsTab::Update;
+    render_tab(&mut renderer, &det_state);
 
     let cpu_props = D2D1_BITMAP_PROPERTIES1 {
         pixelFormat: D2D1_PIXEL_FORMAT {
@@ -712,26 +690,18 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
         (r_p + (1.0 - a), g_p + (1.0 - a), b_p + (1.0 - a), a)
     };
 
-    let glass = sample_over_white(pill.left + pill.width - 18.0, pill.top + 45.0);
-    let card = sample_over_white(pill.left + pill.width - 20.0, pill.top + 14.0);
-    let exit = sample_over_white(pill.left + pill.width - 24.0, pill.top + pill.height - 16.0);
+    let m = crate::state::settings_window_metrics(win_w, win_h);
+    let glass = sample_over_white(win_w - 26.0, win_h - 32.0);
+    let card = sample_over_white(m.btn_hide_island.left + 8.0, m.btn_hide_island.top + 4.0);
+    let exit = sample_over_white(m.btn_exit.left + 16.0, m.btn_exit.top + 16.0);
     let mut check_hbs = Vec::new();
-    fill_interactive_hitboxes(pill, IslandMode::Settings, &mut check_hbs);
+    crate::state::fill_detached_settings_hitboxes(&det_state, 1, 0, 0, &mut check_hbs);
     let check_rect = check_hbs
         .iter()
         .find(|hb| hb.action == UiAction::CheckUpdate)
         .expect("CheckUpdate hitbox")
         .rect;
-    let ver_text = format!("v{APP_VERSION}");
-    let ver_w = unsafe {
-        renderer.measure_text_width(
-            &ver_text,
-            TextFormatSlot::SmallRight,
-            62.0,
-            check_rect.height(),
-        )
-    }
-    .expect("measure version text width");
+    let ver_w = 0.0_f32;
     let live_dot_cx = IslandRenderer::check_update_live_dot_cx(check_rect.right, ver_w);
     let live_dot_cy = check_rect.top + check_rect.height() * 0.5;
     let live_dot = sample_over_white(live_dot_cx, live_dot_cy);
@@ -854,7 +824,6 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
             volume_scrub_ratio: None,
             hovered_action: hover,
             timeline_scrub_ratio: None,
-            monitor_label: "1 - Chính",
             visualizer_phase: 0.2,
             audio_devices: &[],
             audio_device_scroll: 0,
@@ -863,10 +832,8 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
             current_audio_device_kind: AudioOutputKind::Speaker,
             hud_device_name: None,
             notice: None,
-            available_update_tag: Some("v0.3.0"),
             anti: Some(&anti),
             anti_secondary: None,
-            anti_hooks_installed: true,
             anti_spinner_phase: 1.75,
             app_notification: None,
             app_notif_index: 0,
@@ -893,7 +860,6 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
         volume_scrub_ratio: None,
         hovered_action: Some(UiAction::FocusAntiWindow),
         timeline_scrub_ratio: None,
-        monitor_label: "1 - Chính",
         visualizer_phase: 0.0,
         audio_devices: &[],
         audio_device_scroll: 0,
@@ -902,10 +868,8 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
         current_audio_device_kind: AudioOutputKind::Speaker,
         hud_device_name: None,
         notice: None,
-        available_update_tag: None,
         anti: Some(&anti),
         anti_secondary: None,
-        anti_hooks_installed: true,
         anti_spinner_phase: 1.75,
         app_notification: None,
         app_notif_index: 0,
@@ -921,4 +885,84 @@ fn file_shelf_and_anti_spinner_render_cleanly_offscreen() {
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+}
+
+#[test]
+fn theme_crop_focus_and_zoom_math_respects_bounds() {
+    let crop_center = super::theme::compute_cover_crop_rect_with_focus(
+        (1600, 900),
+        424.0,
+        160.0,
+        50,
+        50,
+        100,
+    );
+    assert!((crop_center.left - 0.0).abs() < 0.5);
+    assert!((crop_center.right - 1600.0).abs() < 0.5);
+
+    let crop_zoomed = super::theme::compute_cover_crop_rect_with_focus(
+        (1600, 900),
+        424.0,
+        160.0,
+        100,
+        0,
+        200,
+    );
+    assert!(crop_zoomed.right <= 1600.0 + 0.01);
+    assert!(crop_zoomed.left > 750.0);
+    assert!((crop_zoomed.top - 0.0).abs() < 0.01);
+
+    let box_rect = D2D_RECT_F {
+        left: 10.0,
+        top: 10.0,
+        right: 210.0,
+        bottom: 150.0,
+    };
+    let layout_in = super::theme::compute_crop_box_layout(
+        (1600, 900),
+        424.0,
+        160.0,
+        box_rect,
+        100,
+        0,
+        200,
+    );
+    assert!(layout_in.img_rect.left >= 10.0 && layout_in.img_rect.right <= 210.01);
+    assert!(layout_in.frame_rect.left >= layout_in.img_rect.left - 0.01);
+    assert!(layout_in.frame_rect.right <= layout_in.img_rect.right + 0.01);
+
+    let (nx, ny) = super::theme::focus_from_crop_box_pointer(
+        (1600, 900),
+        (424.0, 160.0),
+        box_rect,
+        (100, 0, 200),
+        layout_in.img_rect.left,
+        layout_in.img_rect.bottom,
+    );
+    assert_eq!(nx, Some(0));
+    assert_eq!(ny, Some(100));
+
+    // Thu nhỏ (< 100%) mở rộng khung cắt giữ đúng tỉ lệ thay vì kéo dãn ảnh.
+    let layout_out = super::theme::compute_crop_box_layout(
+        (1600, 900),
+        424.0,
+        160.0,
+        box_rect,
+        50,
+        50,
+        50,
+    );
+    assert!(layout_out.crop_src.left < 0.0 && layout_out.crop_src.right > 1600.0);
+    assert!(layout_out.frame_rect.left >= 9.99 && layout_out.frame_rect.right <= 210.01);
+    assert!(layout_out.img_rect.left > layout_out.frame_rect.left);
+    let (ox, oy) = super::theme::focus_from_crop_box_pointer(
+        (1600, 900),
+        (424.0, 160.0),
+        box_rect,
+        (50, 50, 50),
+        layout_out.frame_rect.left,
+        layout_out.frame_rect.bottom,
+    );
+    assert_eq!(ox, Some(0));
+    assert_eq!(oy, Some(100));
 }

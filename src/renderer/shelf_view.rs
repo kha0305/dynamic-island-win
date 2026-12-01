@@ -8,6 +8,7 @@ use super::{
 use crate::state::{PillRectDip, UiAction, UiHitbox, UiRectDip, fill_shelf_hitboxes};
 
 impl IslandRenderer {
+    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn draw_shelf_surface(
         &mut self,
         canvas: DrawCanvas<'_>,
@@ -15,6 +16,9 @@ impl IslandRenderer {
         shelf: ShelfRenderInput<'_>,
         opacity: f32,
         has_backdrop: bool,
+        show_custom_theme: bool,
+        theme_dark_overlay_pct: u8,
+        theme_crop: (u8, u8, u8),
         hovered_action: Option<UiAction>,
     ) {
         let opacity = opacity.clamp(0.0, 1.0);
@@ -22,7 +26,17 @@ impl IslandRenderer {
             return;
         }
         unsafe {
-            self.draw_pill_shell(canvas, shelf_rect, opacity, has_backdrop, false, 45, false, None);
+            self.draw_pill_shell(
+                canvas,
+                shelf_rect,
+                opacity,
+                has_backdrop,
+                show_custom_theme,
+                theme_dark_overlay_pct,
+                theme_crop,
+                false,
+                None,
+            );
         }
 
         if shelf.drag_hover {
@@ -363,9 +377,9 @@ impl IslandRenderer {
             .len()
             .saturating_sub(shelf.scroll)
             .min(MAX_SHELF_VISIBLE_ROWS);
-        let list_top = rect.top + 60.0;
-        let row_h = 32.0;
-        let gap = 4.0;
+        let list_top = rect.top + 62.0;
+        let row_h = 36.0;
+        let gap = 5.0;
         for vis_idx in 0..visible {
             let actual_idx = shelf.scroll + vis_idx;
             let item = &shelf.items[actual_idx];
@@ -415,9 +429,9 @@ impl IslandRenderer {
                 let badge_rect = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: inner_left + 26.0,
-                        top: top + 7.0,
-                        right: inner_left + 60.0,
-                        bottom: bottom - 7.0,
+                        top: top + 8.0,
+                        right: inner_left + 62.0,
+                        bottom: bottom - 8.0,
                     },
                     radiusX: 5.0,
                     radiusY: 5.0,
@@ -440,16 +454,20 @@ impl IslandRenderer {
                     },
                 );
 
+                let size_w = self
+                    .measure_text_width(&item.size_label, TextFormatSlot::SmallRight, 150.0, row_h)
+                    .map_or(68.0, |w| (w + 4.0).clamp(54.0, 146.0));
+                let size_left = inner_right - size_w - 8.0;
                 text_primary.SetOpacity(alpha);
                 self.draw_text(
                     canvas,
                     &item.name,
-                    TextFormatSlot::SmallLeft,
+                    TextFormatSlot::Button,
                     &text_primary,
                     UiRectDip {
-                        left: inner_left + 66.0,
+                        left: inner_left + 68.0,
                         top,
-                        right: inner_right - 56.0,
+                        right: size_left - 8.0,
                         bottom,
                     },
                 );
@@ -461,7 +479,7 @@ impl IslandRenderer {
                     TextFormatSlot::SmallRight,
                     &text_secondary,
                     UiRectDip {
-                        left: inner_right - 54.0,
+                        left: size_left,
                         top,
                         right: inner_right - 6.0,
                         bottom,

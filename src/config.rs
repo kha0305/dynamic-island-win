@@ -10,7 +10,7 @@ use windows::core::PCWSTR;
 #[cfg(test)]
 use crate::install::format_autostart_command;
 pub use crate::install::set_autostart_for_exe;
-use crate::state::{AppConfig, MediaSwitchMode};
+use crate::state::{AppConfig, MediaSwitchMode, ShelfPosition};
 use crate::tray::to_wide_null;
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -172,6 +172,62 @@ pub fn parse_config(text: &str) -> AppConfig {
                     cfg.theme_dark_overlay_pct = v.min(100);
                 }
             }
+            "theme_focus_x" => {
+                if let Ok(v) = val.parse::<u8>() {
+                    cfg.theme_focus_x = v.min(100);
+                }
+            }
+            "theme_focus_y" => {
+                if let Ok(v) = val.parse::<u8>() {
+                    cfg.theme_focus_y = v.min(100);
+                }
+            }
+            "theme_zoom_pct" => {
+                if let Ok(v) = val.parse::<u8>() {
+                    cfg.theme_zoom_pct = v.clamp(25, 250);
+                }
+            }
+            "shelf_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_enabled = b;
+                }
+            }
+            "shelf_auto_hide_empty" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_auto_hide_empty = b;
+                }
+            }
+            "shelf_position" => {
+                cfg.shelf_position = match val.to_ascii_lowercase().as_str() {
+                    "left" => ShelfPosition::Left,
+                    _ => ShelfPosition::Right,
+                };
+            }
+            "shelf_theme_bg_enabled" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_theme_bg_enabled = b;
+                }
+            }
+            "shelf_auto_close_after_drag" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_auto_close_after_drag = b;
+                }
+            }
+            "shelf_auto_clear_after_drag" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_auto_clear_after_drag = b;
+                }
+            }
+            "shelf_clear_on_exit" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_clear_on_exit = b;
+                }
+            }
+            "shelf_double_click_open" => {
+                if let Some(b) = parse_bool(val) {
+                    cfg.shelf_double_click_open = b;
+                }
+            }
             "monitor_index" => {
                 if let Ok(idx) = val.parse::<usize>() {
                     cfg.monitor_index = idx;
@@ -206,6 +262,10 @@ pub fn serialize_config(cfg: &AppConfig) -> String {
         MediaSwitchMode::AutoFollow => "auto_follow",
         MediaSwitchMode::Manual => "manual",
     };
+    let shelf_position = match cfg.shelf_position {
+        ShelfPosition::Right => "right",
+        ShelfPosition::Left => "left",
+    };
     let disabled_apps = cfg
         .disabled_notify_apps
         .iter()
@@ -219,7 +279,7 @@ pub fn serialize_config(cfg: &AppConfig) -> String {
         .and_then(sanitize_local_theme_filename)
         .unwrap_or_default();
     format!(
-        "visible={}\nnotch_collapse_after_4s={}\nhud_volume_enabled={}\nhud_wheel_enabled={}\nhud_power_enabled={}\nhud_device_enabled={}\nauto_hide_when_idle={}\nauto_hide_fullscreen={}\nvisualizer_enabled={}\nanti_monitor_enabled={}\nmedia_switch_mode={}\nnotifications_enabled={}\ndisabled_notify_apps={}\ncustom_theme_file={}\ntheme_bg_enabled={}\ntheme_accent_enabled={}\ntheme_blur_px={}\ntheme_dark_overlay_pct={}\nmonitor_index={}\n",
+        "visible={}\nnotch_collapse_after_4s={}\nhud_volume_enabled={}\nhud_wheel_enabled={}\nhud_power_enabled={}\nhud_device_enabled={}\nauto_hide_when_idle={}\nauto_hide_fullscreen={}\nvisualizer_enabled={}\nanti_monitor_enabled={}\nmedia_switch_mode={}\nnotifications_enabled={}\ndisabled_notify_apps={}\ncustom_theme_file={}\ntheme_bg_enabled={}\ntheme_accent_enabled={}\ntheme_blur_px={}\ntheme_dark_overlay_pct={}\ntheme_focus_x={}\ntheme_focus_y={}\ntheme_zoom_pct={}\nshelf_enabled={}\nshelf_auto_hide_empty={}\nshelf_position={}\nshelf_theme_bg_enabled={}\nshelf_auto_close_after_drag={}\nshelf_auto_clear_after_drag={}\nshelf_clear_on_exit={}\nshelf_double_click_open={}\nmonitor_index={}\n",
         cfg.visible,
         cfg.notch_collapse_after_4s,
         cfg.hud_volume_enabled,
@@ -238,6 +298,17 @@ pub fn serialize_config(cfg: &AppConfig) -> String {
         cfg.theme_accent_enabled,
         cfg.theme_blur_px.min(28),
         cfg.theme_dark_overlay_pct.min(100),
+        cfg.theme_focus_x.min(100),
+        cfg.theme_focus_y.min(100),
+        cfg.theme_zoom_pct.clamp(25, 250),
+        cfg.shelf_enabled,
+        cfg.shelf_auto_hide_empty,
+        shelf_position,
+        cfg.shelf_theme_bg_enabled,
+        cfg.shelf_auto_close_after_drag,
+        cfg.shelf_auto_clear_after_drag,
+        cfg.shelf_clear_on_exit,
+        cfg.shelf_double_click_open,
         cfg.monitor_index,
     )
 }
@@ -463,6 +534,17 @@ mod tests {
             theme_accent_enabled: false,
             theme_blur_px: 22,
             theme_dark_overlay_pct: 65,
+            theme_focus_x: 24,
+            theme_focus_y: 82,
+            theme_zoom_pct: 55,
+            shelf_enabled: false,
+            shelf_auto_hide_empty: true,
+            shelf_position: ShelfPosition::Left,
+            shelf_theme_bg_enabled: true,
+            shelf_auto_close_after_drag: true,
+            shelf_auto_clear_after_drag: true,
+            shelf_clear_on_exit: true,
+            shelf_double_click_open: false,
             autostart: true,
             monitor_index: 2,
         };
@@ -486,6 +568,17 @@ mod tests {
         assert!(!parsed.theme_accent_enabled);
         assert_eq!(parsed.theme_blur_px, 22);
         assert_eq!(parsed.theme_dark_overlay_pct, 65);
+        assert_eq!(parsed.theme_focus_x, 24);
+        assert_eq!(parsed.theme_focus_y, 82);
+        assert_eq!(parsed.theme_zoom_pct, 55);
+        assert!(!parsed.shelf_enabled);
+        assert!(parsed.shelf_auto_hide_empty);
+        assert_eq!(parsed.shelf_position, ShelfPosition::Left);
+        assert!(parsed.shelf_theme_bg_enabled);
+        assert!(parsed.shelf_auto_close_after_drag);
+        assert!(parsed.shelf_auto_clear_after_drag);
+        assert!(parsed.shelf_clear_on_exit);
+        assert!(!parsed.shelf_double_click_open);
         assert_eq!(parsed.monitor_index, 2);
 
         let corrupted = "# comment\nbad_line\nmonitor_index=abc\nvisible=not_a_bool\nauto_hide_when_idle=1\ncustom_theme_file=C:\\Users\\test\\pic.png\n";

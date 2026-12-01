@@ -62,61 +62,134 @@ fn animator_stops_after_reaching_target() {
 }
 
 #[test]
-fn settings_hitboxes_stay_inside_pill_and_do_not_overlap() {
-    let mut anim = IslandAnimator::new(IslandMode::Settings);
-    let pill = anim.current_pill();
-    let mut hitboxes = Vec::with_capacity(24);
-    fill_interactive_hitboxes(pill, IslandMode::Settings, &mut hitboxes);
-    assert_eq!(hitboxes.len(), 24);
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::CheckUpdate));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::OpenAudioDevices));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleMediaSwitchMode));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ChooseThemeImage));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ClearThemeImage));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeBg));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeAccent));
-    let blur_card = hitboxes
-        .iter()
-        .find(|hb| hb.action == UiAction::SeekThemeBlur)
-        .expect("SeekThemeBlur")
-        .rect;
-    let dark_card = hitboxes
-        .iter()
-        .find(|hb| hb.action == UiAction::SeekThemeDarkOverlay)
-        .expect("SeekThemeDarkOverlay")
-        .rect;
-    let blur_track = super::settings_slider_track_rect(blur_card);
-    assert!((blur_track.height() - 5.0).abs() < 0.01);
-    assert!(blur_track.top > blur_card.top && blur_track.bottom < blur_card.bottom);
-    assert!((super::settings_slider_track_rect(dark_card).height() - 5.0).abs() < 0.01);
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleHudDevice));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiMonitor));
-    assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiHooks));
+fn settings_hitboxes_stay_inside_window_and_do_not_overlap() {
+    assert_eq!(MAX_SURFACE_HEIGHT_DIP, 340.0);
+    let sizes = [
+        (SETTINGS_RESTORE_W_DIP, SETTINGS_RESTORE_H_DIP),
+        (1920.0, 1032.0),
+    ];
+    let mut hitboxes = Vec::with_capacity(32);
+    for (w, h) in sizes {
+        assert!(settings_titlebar_drag_allowed(w, h, 180.0, 20.0));
+        assert!(!settings_titlebar_drag_allowed(w, h, w - 20.0, 20.0));
 
-    for hb in &hitboxes {
-        assert!(hb.rect.left >= pill.left);
-        assert!(hb.rect.right <= pill.left + pill.width);
-        assert!(hb.rect.top >= pill.top);
-        assert!(hb.rect.bottom <= pill.top + pill.height);
-        assert!(hb.rect.width() > 30.0);
-        assert!(hb.rect.height() >= 24.0);
-    }
+        for tab in SettingsTab::ALL {
+            let mut state = DetachedSettingsState {
+                open: true,
+                tab,
+                theme_preview: ThemePreviewMode::All,
+                anti_preview_source: crate::anti::AntiSource::AgyCli,
+                anti_preview_state: crate::anti::AntiAgentState::Coding,
+                has_available_update: false,
+                width_dip: w,
+                height_dip: h,
+                maximized: w > 1000.0,
+                scroll_dip: 0.0,
+                max_scroll_dip: 0.0,
+                hovered_action: None,
+                pressed_action: None,
+                dragging_slider: None,
+            };
+            let _max_scroll = fill_detached_settings_hitboxes(&state, 2, 4, 6, &mut hitboxes);
+            assert!(hitboxes.iter().any(|hb| hb.action == UiAction::CloseSettingsWindow));
+            assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleSettingsMaximize));
+            assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ExitApp));
+            if tab == SettingsTab::Theme {
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ChooseThemeImage));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ClearThemeImage));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeBg));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleThemeAccent));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::DragThemeCropBox));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeFocusX));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeFocusY));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::SeekThemeZoom));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ResetThemeCrop));
+                assert!(
+                    hitboxes
+                        .iter()
+                        .any(|hb| hb.action == UiAction::SelectThemePreview(ThemePreviewMode::Expanded))
+                );
+                let blur_card = hitboxes
+                    .iter()
+                    .find(|hb| hb.action == UiAction::SeekThemeBlur)
+                    .expect("SeekThemeBlur")
+                    .rect;
+                let dark_card = hitboxes
+                    .iter()
+                    .find(|hb| hb.action == UiAction::SeekThemeDarkOverlay)
+                    .expect("SeekThemeDarkOverlay")
+                    .rect;
+                let blur_track = super::settings_slider_track_rect(blur_card);
+                assert!((blur_track.height() - 5.0).abs() < 0.01);
+                assert!(blur_track.top > blur_card.top && blur_track.bottom < blur_card.bottom);
+                let blur_hit = super::settings_slider_hit_bounds(blur_card);
+                assert!(blur_hit.contains(blur_track.left - 8.0, blur_card.top + 2.0));
+                assert!(blur_hit.contains(blur_track.right + 8.0, blur_card.bottom - 2.0));
+                assert!((super::settings_slider_track_rect(dark_card).height() - 5.0).abs() < 0.01);
+            }
+            if tab == SettingsTab::Notifications {
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleNotifications));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ScanInstalledApps));
+            }
+            if tab == SettingsTab::Shelf {
+                for action in [
+                    UiAction::ToggleShelfEnabled,
+                    UiAction::ToggleShelfAutoHideEmpty,
+                    UiAction::ToggleShelfPosition,
+                    UiAction::ToggleShelfThemeBg,
+                    UiAction::ToggleShelfDoubleClickOpen,
+                    UiAction::ToggleShelfAutoCloseAfterDrag,
+                    UiAction::ToggleShelfAutoClearAfterDrag,
+                    UiAction::ToggleShelfClearOnExit,
+                ] {
+                    assert!(hitboxes.iter().any(|hb| hb.action == action));
+                }
+            }
+            if tab == SettingsTab::AntiSystem {
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAntiMonitor));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::ToggleAutostart));
+                assert!(
+                    hitboxes
+                        .iter()
+                        .any(|hb| hb.action == UiAction::SelectAntiPreviewSource(crate::anti::AntiSource::AntiIde))
+                );
+                assert!(
+                    hitboxes
+                        .iter()
+                        .any(|hb| hb.action == UiAction::SelectAntiPreviewState(crate::anti::AntiAgentState::WaitingApproval))
+                );
+            }
+            if tab == SettingsTab::Update {
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::CheckUpdate));
+                assert!(!hitboxes.iter().any(|hb| hb.action == UiAction::InstallAvailableUpdate));
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::OpenReleasesPage));
 
-    for i in 0..hitboxes.len() {
-        for j in (i + 1)..hitboxes.len() {
-            let a = hitboxes[i].rect;
-            let b = hitboxes[j].rect;
-            let overlap_x = a.left < b.right && a.right > b.left;
-            let overlap_y = a.top < b.bottom && a.bottom > b.top;
-            assert!(
-                !(overlap_x && overlap_y),
-                "Hitbox {i} va {j} bi chong cheo: {:?} vs {:?}",
-                a,
-                b
-            );
+                state.has_available_update = true;
+                let _ = fill_detached_settings_hitboxes(&state, 2, 4, 6, &mut hitboxes);
+                assert!(hitboxes.iter().any(|hb| hb.action == UiAction::InstallAvailableUpdate));
+            }
+            for hb in &hitboxes {
+                assert!(hb.rect.left >= 0.0 && hb.rect.right <= w);
+                assert!(hb.rect.top >= 0.0 && hb.rect.bottom <= h);
+                assert!(hb.rect.width() >= 24.0 && hb.rect.height() >= 20.0);
+            }
+            for i in 0..hitboxes.len() {
+                for j in (i + 1)..hitboxes.len() {
+                    let a = hitboxes[i].rect;
+                    let b = hitboxes[j].rect;
+                    let overlap_x = a.left < b.right && a.right > b.left;
+                    let overlap_y = a.top < b.bottom && a.bottom > b.top;
+                    assert!(
+                        !(overlap_x && overlap_y),
+                        "Tab {:?} ({w}x{h}) Hitbox {i} va {j} bi chong cheo: {:?} vs {:?}",
+                        tab,
+                        a,
+                        b
+                    );
+                }
+            }
         }
     }
-    anim.set_target_mode(IslandMode::Slim);
 }
 
 #[test]
@@ -251,14 +324,10 @@ fn effective_mode_respects_fullscreen_visibility_and_auto_hide() {
         effective_mode(IslandMode::Slim, &auto_idle, false, false, true),
         IslandMode::Compact
     );
-    // Nhưng không nhảy đè nếu đang ở Expanded, Settings hoặc AudioDevices.
+    // Nhưng không nhảy đè nếu đang ở Expanded hoặc AudioDevices.
     assert_eq!(
         effective_mode(IslandMode::Expanded, &auto_idle, false, true, true),
         IslandMode::Expanded
-    );
-    assert_eq!(
-        effective_mode(IslandMode::Settings, &auto_idle, false, false, true),
-        IslandMode::Settings
     );
     assert_eq!(
         effective_mode(IslandMode::AudioDevices, &auto_idle, false, false, true),
@@ -417,16 +486,44 @@ fn slim_notch_and_compact_preserve_top_edge_hit_area() {
 #[test]
 fn file_shelf_stays_right_of_island_and_gates_delete_all_on_selection() {
     let expanded = IslandAnimator::new(IslandMode::Expanded).current_pill();
-    let dock = shelf_pill_rect(expanded, IslandMode::Expanded, false, 0)
-        .expect("Shelf dock must exist beside Expanded island");
+    let dock = shelf_pill_rect_with_position(
+        expanded,
+        IslandMode::Expanded,
+        false,
+        0,
+        ShelfPosition::Right,
+    )
+    .expect("Shelf dock must exist beside Expanded island");
     assert!(dock.left >= expanded.left + expanded.width + 8.0);
     assert!(dock.left + dock.width <= MAX_SURFACE_WIDTH_DIP);
 
-    let panel = shelf_pill_rect(expanded, IslandMode::Expanded, true, 3)
-        .expect("Shelf panel must fit inside FHD surface beside Expanded island");
+    let panel = shelf_pill_rect_with_position(
+        expanded,
+        IslandMode::Expanded,
+        true,
+        3,
+        ShelfPosition::Right,
+    )
+    .expect("Shelf panel must fit inside FHD surface beside Expanded island");
     assert!(panel.left >= expanded.left + expanded.width + 8.0);
     assert!(panel.left + panel.width <= MAX_SURFACE_WIDTH_DIP);
     assert!(panel.top + panel.height <= MAX_SURFACE_HEIGHT_DIP);
+
+    // Khi Khay đặt bên trái, Khay ở trái đảo còn Anti phụ tự dời sang phải đảo, không chồng chéo.
+    let left_panel = shelf_pill_rect_with_position(
+        expanded,
+        IslandMode::Expanded,
+        true,
+        3,
+        ShelfPosition::Left,
+    )
+    .expect("Left Shelf panel must fit inside FHD surface");
+    assert!(left_panel.left >= 6.0);
+    assert!(left_panel.left + left_panel.width <= expanded.left - 8.0);
+    let opp_anti = secondary_anti_pill_rect(expanded, IslandMode::Expanded, ShelfPosition::Left)
+        .expect("Secondary anti pill must move to opposite side");
+    assert!(opp_anti.left >= expanded.left + expanded.width + 8.0);
+    assert!(opp_anti.left + opp_anti.width <= MAX_SURFACE_WIDTH_DIP);
 
     let mut hitboxes = Vec::new();
     fill_shelf_hitboxes(panel, true, 3, 0, 0, &mut hitboxes);

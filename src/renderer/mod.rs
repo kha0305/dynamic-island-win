@@ -9,15 +9,19 @@ mod shelf_view;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod theme_preview;
 
 use compositor::{
-    CompositionHost, attach_swapchain_backbuffer, create_low_power_d3d11_device,
+    CompositionHost, DetachedSurfaceHost, attach_swapchain_backbuffer,
+    create_low_power_d3d11_device,
 };
 use theme::{
-    BrushPalette, IconGeometries, bitmap_rect_transform, boost_accent_for_readability,
-    build_ambient_aura_bgra, compute_center_crop_rect, compute_cover_crop_rect,
-    create_ambient_glow_brush, create_brushes, create_icon_geometries, extract_vibrant_accent_rgb,
+    BrushPalette, IconGeometries, apply_sys_theme_accent, bitmap_rect_transform,
+    boost_accent_for_readability, build_ambient_aura_bgra, compute_center_crop_rect,
+    compute_cover_crop_rect_with_focus, create_ambient_glow_brush, create_brushes,
+    create_icon_geometries, extract_vibrant_accent_rgb,
 };
+pub(crate) use theme::{compute_crop_box_layout, focus_from_crop_box_pointer};
 
 use std::mem::ManuallyDrop;
 
@@ -59,15 +63,17 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::hud::{AudioOutputDevice, VolumeSnapshot};
 use crate::media::{ArtworkUpdate, DecodedArtwork};
 use crate::state::{
-    AppConfig, AppNotificationItem, AudioOutputKind, DeviceHudCategory, HudContent, IslandMode,
-    IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS, MediaDisplayState,
-    MediaSwitchMode, NoticeKind, PillRectDip, UiAction, UiHitbox, UiRectDip,
-    audio_devices_height_for_count, compute_surface_size_px, current_windows_filetime_ticks,
-    expanded_height_for_sessions, fill_anti_expanded_hitboxes, fill_app_notification_hitboxes,
-    fill_audio_devices_hitboxes, fill_compact_media_hitboxes, fill_expanded_media_hitboxes,
-    fill_interactive_hitboxes, fill_notice_hitboxes, fill_volume_hud_hitboxes,
-    format_duration_ticks, left_anti_pill_rect, settings_section_tops, settings_slider_track_rect,
-    shelf_pill_rect, target_dimensions_for_mode, target_dimensions_for_view,
+    AppConfig, AppNotificationItem, AudioOutputKind, DetachedSettingsState, DeviceHudCategory,
+    HudContent, IslandMode, IslandNoticeView, MAX_AUDIO_DEVICES_VISIBLE, MAX_SHELF_VISIBLE_ROWS,
+    MediaDisplayState, MediaSwitchMode, NoticeKind, PillRectDip, SettingsTab, ThemePreviewMode,
+    UiAction, UiHitbox, UiRectDip, audio_devices_height_for_count, compute_surface_size_px,
+    current_windows_filetime_ticks, expanded_height_for_sessions, fill_anti_expanded_hitboxes,
+    fill_app_notification_hitboxes, fill_audio_devices_hitboxes, fill_compact_media_hitboxes,
+    fill_detached_settings_hitboxes, fill_expanded_media_hitboxes,
+    fill_notice_hitboxes, fill_volume_hud_hitboxes, format_duration_ticks,
+    secondary_anti_pill_rect, settings_slider_track_rect, settings_theme_preview_grid_rects,
+    settings_window_metrics, shelf_pill_rect_with_position, target_dimensions_for_mode,
+    target_dimensions_for_view,
 };
 use crate::tray::to_wide_null;
 use crate::updater::APP_VERSION;
@@ -92,7 +98,6 @@ pub struct RenderFrameInput<'a> {
     pub volume_scrub_ratio: Option<f32>,
     pub hovered_action: Option<UiAction>,
     pub timeline_scrub_ratio: Option<f32>,
-    pub monitor_label: &'a str,
     pub visualizer_phase: f32,
     pub audio_devices: &'a [AudioOutputDevice],
     pub audio_device_scroll: usize,
@@ -101,15 +106,31 @@ pub struct RenderFrameInput<'a> {
     pub current_audio_device_kind: AudioOutputKind,
     pub hud_device_name: Option<&'a str>,
     pub notice: Option<IslandNoticeView<'a>>,
-    pub available_update_tag: Option<&'a str>,
     pub anti: Option<&'a crate::anti::AntiProgressSnapshot>,
     pub anti_secondary: Option<&'a crate::anti::AntiProgressSnapshot>,
-    pub anti_hooks_installed: bool,
     pub anti_spinner_phase: f32,
     pub app_notification: Option<&'a AppNotificationItem>,
     pub app_notif_index: usize,
     pub app_notif_total: usize,
     pub shelf: ShelfRenderInput<'a>,
+}
+
+pub struct SettingsRenderInput<'a> {
+    pub state: &'a DetachedSettingsState,
+    pub dpi_scale: f32,
+    pub config: &'a AppConfig,
+    pub monitors: &'a [crate::watcher::DisplayMonitor],
+    pub audio_devices: &'a [AudioOutputDevice],
+    pub known_apps: &'a [crate::notifications::KnownNotifyApp],
+    pub scanning_apps: bool,
+    pub available_update_tag: Option<&'a str>,
+    pub update_in_progress: bool,
+    pub update_status_text: Option<&'a str>,
+    pub anti_hooks_installed: bool,
+    pub media: &'a MediaDisplayState,
+    pub anti: Option<&'a crate::anti::AntiProgressSnapshot>,
+    pub volume_snapshot: VolumeSnapshot,
+    pub current_audio_device_kind: AudioOutputKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -206,6 +227,9 @@ impl<'a> DrawCanvas<'a> {
     }
 }
 
+const MAX_TEXT_LAYOUT_CACHE: usize = 128;
+const MAX_ROUNDED_GEOM_CACHE: usize = 8;
+
 struct CachedNotifIcon {
     aumid: String,
     _bitmap: ID2D1Bitmap1,
@@ -213,13 +237,21 @@ struct CachedNotifIcon {
     size_px: (u32, u32),
 }
 
+struct CachedRoundedGeometry {
+    key: [i32; 5],
+    geom: ID2D1Geometry,
+}
+
 pub struct IslandRenderer {
+    factory6: IDXGIFactory6,
     _d3d_device: ID3D11Device,
     d2d_factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
     d2d_context: ID2D1DeviceContext,
     dwrite_factory: IDWriteFactory,
     comp_host: CompositionHost,
+    settings_host: Option<DetachedSurfaceHost>,
+    settings_dpi_scale: f32,
     artwork_bitmap: Option<ID2D1Bitmap1>,
     artwork_brush: Option<ID2D1BitmapBrush>,
     artwork_aura_bitmap: Option<ID2D1Bitmap1>,
@@ -229,11 +261,15 @@ pub struct IslandRenderer {
     custom_theme_brush: Option<ID2D1BitmapBrush>,
     custom_theme_size_px: (u32, u32),
     custom_theme_base_bg: Option<DecodedArtwork>,
+    custom_theme_preview_src: Option<DecodedArtwork>,
     last_theme_blur_px: u8,
     custom_theme_preview_bitmap: Option<ID2D1Bitmap1>,
     custom_theme_preview_brush: Option<ID2D1BitmapBrush>,
     custom_theme_preview_size_px: (u32, u32),
     custom_theme_accent: Option<[f32; 3]>,
+    app_icon_bitmap: Option<ID2D1Bitmap1>,
+    app_icon_brush: Option<ID2D1BitmapBrush>,
+    app_icon_size_px: (u32, u32),
     last_media_accent: [f32; 3],
     last_media_glow: f32,
     notif_icons: Vec<CachedNotifIcon>,
@@ -244,6 +280,7 @@ pub struct IslandRenderer {
     icons: IconGeometries,
     utf16_scratch: Vec<u16>,
     text_cache: Vec<TextLayoutCacheEntry>,
+    geom_cache: Vec<CachedRoundedGeometry>,
     hitbox_scratch: Vec<UiHitbox>,
     adapter_name: String,
     dpi_scale: f32,
@@ -293,12 +330,15 @@ impl IslandRenderer {
         let icons = create_icon_geometries(&d2d_factory)?;
 
         let mut renderer = Self {
+            factory6,
             _d3d_device: d3d_device,
             d2d_factory,
             _d2d_device: d2d_device,
             d2d_context,
             dwrite_factory,
             comp_host,
+            settings_host: None,
+            settings_dpi_scale: clamped_dpi,
             artwork_bitmap: None,
             artwork_brush: None,
             artwork_aura_bitmap: None,
@@ -308,11 +348,15 @@ impl IslandRenderer {
             custom_theme_brush: None,
             custom_theme_size_px: (0, 0),
             custom_theme_base_bg: None,
-            last_theme_blur_px: 14,
+            custom_theme_preview_src: None,
+            last_theme_blur_px: 0,
             custom_theme_preview_bitmap: None,
             custom_theme_preview_brush: None,
             custom_theme_preview_size_px: (0, 0),
             custom_theme_accent: None,
+            app_icon_bitmap: None,
+            app_icon_brush: None,
+            app_icon_size_px: (0, 0),
             last_media_accent: [0.38, 0.85, 1.0],
             last_media_glow: 0.14,
             notif_icons: Vec::with_capacity(16),
@@ -322,11 +366,19 @@ impl IslandRenderer {
             fonts,
             icons,
             utf16_scratch: Vec::with_capacity(128),
-            text_cache: Vec::with_capacity(32),
+            text_cache: Vec::with_capacity(MAX_TEXT_LAYOUT_CACHE),
+            geom_cache: Vec::with_capacity(MAX_ROUNDED_GEOM_CACHE),
             hitbox_scratch: Vec::with_capacity(8),
             adapter_name,
             dpi_scale: clamped_dpi,
         };
+        if let Some(icon_art) = crate::theme_image::load_embedded_app_icon()
+            && let Ok(icon_bmp) = renderer.upload_artwork_bitmap(&icon_art)
+        {
+            renderer.app_icon_brush = renderer.create_clamped_bitmap_brush(&icon_bmp).ok();
+            renderer.app_icon_size_px = (icon_art.width, icon_art.height);
+            renderer.app_icon_bitmap = Some(icon_bmp);
+        }
         renderer.warm_up_text_formats();
         Ok(renderer)
     }
@@ -413,11 +465,13 @@ impl IslandRenderer {
             self.custom_theme_bitmap = None;
             self.custom_theme_size_px = (0, 0);
             self.custom_theme_base_bg = None;
+            self.custom_theme_preview_src = None;
             self.custom_theme_preview_brush = None;
             self.custom_theme_preview_bitmap = None;
             self.custom_theme_preview_size_px = (0, 0);
             self.custom_theme_accent = None;
             self.apply_media_theme_colors(self.last_media_accent, self.last_media_glow);
+            apply_sys_theme_accent(&self.brushes, None);
             return;
         };
 
@@ -427,7 +481,28 @@ impl IslandRenderer {
         self.sync_theme_accent(accent_enabled);
 
         self.custom_theme_base_bg = Some(data.base_bg.clone());
+        self.custom_theme_preview_src = Some(data.preview.clone());
         self.last_theme_blur_px = blur_px.min(28);
+        if self.last_theme_blur_px == 0 {
+            if let Ok(bg_bmp) = self.upload_artwork_bitmap(&data.base_bg) {
+                let brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
+                self.custom_theme_brush = brush.clone();
+                self.custom_theme_bitmap = Some(bg_bmp.clone());
+                self.custom_theme_size_px = (data.base_bg.width, data.base_bg.height);
+                self.custom_theme_preview_brush = brush;
+                self.custom_theme_preview_bitmap = Some(bg_bmp);
+                self.custom_theme_preview_size_px = (data.base_bg.width, data.base_bg.height);
+            } else {
+                self.custom_theme_brush = None;
+                self.custom_theme_bitmap = None;
+                self.custom_theme_size_px = (0, 0);
+                self.custom_theme_preview_brush = None;
+                self.custom_theme_preview_bitmap = None;
+                self.custom_theme_preview_size_px = (0, 0);
+            }
+            return;
+        }
+
         let blurred = crate::theme_image::blur_theme_artwork(&data.base_bg, self.last_theme_blur_px);
         if let Ok(bg_bmp) = self.upload_artwork_bitmap(&blurred) {
             self.custom_theme_brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
@@ -459,20 +534,49 @@ impl IslandRenderer {
             self.last_theme_blur_px = clamped;
             return;
         };
+        let was_zero = self.last_theme_blur_px == 0;
         self.last_theme_blur_px = clamped;
+        if clamped == 0 {
+            if let Ok(bg_bmp) = self.upload_artwork_bitmap(base) {
+                let brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
+                self.custom_theme_brush = brush.clone();
+                self.custom_theme_bitmap = Some(bg_bmp.clone());
+                self.custom_theme_size_px = (base.width, base.height);
+                self.custom_theme_preview_brush = brush;
+                self.custom_theme_preview_bitmap = Some(bg_bmp);
+                self.custom_theme_preview_size_px = (base.width, base.height);
+            }
+            return;
+        }
+
         let blurred = crate::theme_image::blur_theme_artwork(base, clamped);
         if let Ok(bg_bmp) = self.upload_artwork_bitmap(&blurred) {
             self.custom_theme_brush = self.create_clamped_bitmap_brush(&bg_bmp).ok();
             self.custom_theme_bitmap = Some(bg_bmp);
             self.custom_theme_size_px = (blurred.width, blurred.height);
         }
+        if was_zero
+            && let Some(preview_src) = self.custom_theme_preview_src.as_ref()
+            && let Ok(prev_bmp) = self.upload_artwork_bitmap(preview_src)
+        {
+            self.custom_theme_preview_brush = self.create_clamped_bitmap_brush(&prev_bmp).ok();
+            self.custom_theme_preview_bitmap = Some(prev_bmp);
+            self.custom_theme_preview_size_px = (preview_src.width, preview_src.height);
+        }
+    }
+
+    pub fn custom_theme_preview_size_px(&self) -> Option<(u32, u32)> {
+        let (bw, bh) = self.custom_theme_preview_size_px;
+        (bw > 0 && bh > 0).then_some((bw, bh))
     }
 
     pub fn sync_theme_accent(&mut self, accent_enabled: bool) {
         if accent_enabled && let Some(accent) = self.custom_theme_accent {
             self.apply_media_theme_colors(accent, 0.28);
+            apply_sys_theme_accent(&self.brushes, Some(accent));
         } else {
             self.apply_media_theme_colors(self.last_media_accent, self.last_media_glow);
+            apply_sys_theme_accent(&self.brushes, None);
         }
     }
 
@@ -497,7 +601,7 @@ impl IslandRenderer {
         let Ok(brush) = self.create_clamped_bitmap_brush(&bmp) else {
             return;
         };
-        if self.notif_icons.len() >= 16 {
+        if self.notif_icons.len() >= 160 {
             self.notif_icons.remove(0);
         }
         self.notif_icons.push(CachedNotifIcon {
@@ -554,20 +658,147 @@ impl IslandRenderer {
         Ok(())
     }
 
+    pub fn attach_settings_host(
+        &mut self,
+        hwnd: HWND,
+        dpi_scale: f32,
+        width_px: i32,
+        height_px: i32,
+    ) -> windows::core::Result<()> {
+        self.detach_settings_host();
+        let clamped = dpi_scale.clamp(0.5, 4.0);
+        let host = self.comp_host.create_detached_host(
+            hwnd,
+            &self._d3d_device,
+            &self.d2d_context,
+            &self.factory6,
+            width_px.max(1) as f32,
+            height_px.max(1) as f32,
+        )?;
+        self.settings_dpi_scale = clamped;
+        self.settings_host = Some(host);
+        Ok(())
+    }
+
+    pub fn detach_settings_host(&mut self) {
+        if self.settings_host.is_some() {
+            unsafe { self.d2d_context.SetTarget(None) };
+            self.settings_host = None;
+        }
+    }
+
+    pub fn resize_settings_host(
+        &mut self,
+        dpi_scale: f32,
+        width_px: i32,
+        height_px: i32,
+    ) -> windows::core::Result<()> {
+        let clamped = dpi_scale.clamp(0.5, 4.0);
+        self.settings_dpi_scale = clamped;
+        if let Some(host) = &mut self.settings_host {
+            host.resize(&self.d2d_context, width_px.max(1) as f32, height_px.max(1) as f32)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn has_settings_host(&self) -> bool {
+        self.settings_host.is_some()
+    }
+
+    pub fn render_settings_window(
+        &mut self,
+        input: &SettingsRenderInput<'_>,
+    ) -> windows::core::Result<()> {
+        let scale = input.dpi_scale.clamp(0.5, 4.0);
+        self.settings_dpi_scale = scale;
+        let corner = if input.state.maximized { 0.0 } else { 18.0 };
+        let Some(host) = &mut self.settings_host else {
+            return Ok(());
+        };
+        host.update_backdrop(input.state.width_dip, input.state.height_dip, corner, scale);
+        let has_backdrop = host.has_live_backdrop();
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        match host {
+            DetachedSurfaceHost::WinRtGlass {
+                surface_interop, ..
+            } => {
+                let surface_interop = surface_interop.clone();
+                let mut offset = POINT::default();
+                let draw_ctx: ID2D1DeviceContext =
+                    unsafe { surface_interop.BeginDraw(None, &mut offset) }?;
+                let canvas = DrawCanvas {
+                    ctx: &draw_ctx,
+                    scale,
+                    offset_x_px: offset.x as f32,
+                    offset_y_px: offset.y as f32,
+                };
+                let base_transform = canvas.base_transform();
+                unsafe {
+                    draw_ctx.SetDpi(96.0, 96.0);
+                    draw_ctx.SetTransform(&base_transform);
+                    draw_ctx.Clear(Some(&clear));
+                    self.draw_detached_settings(canvas, input, has_backdrop);
+                    draw_ctx.SetTransform(&Matrix3x2::identity());
+                }
+                drop(draw_ctx);
+                unsafe { surface_interop.EndDraw()? };
+                Ok(())
+            }
+            DetachedSurfaceHost::DirectCompFallback {
+                swap_chain,
+                target_bitmap,
+                ..
+            } => {
+                let Some(bitmap) = target_bitmap.clone() else {
+                    return Ok(());
+                };
+                let swap_chain = swap_chain.clone();
+                let d2d_ctx = self.d2d_context.clone();
+                let target_image: ID2D1Image = bitmap.cast()?;
+                let canvas = DrawCanvas {
+                    ctx: &d2d_ctx,
+                    scale,
+                    offset_x_px: 0.0,
+                    offset_y_px: 0.0,
+                };
+                let base_transform = canvas.base_transform();
+                unsafe {
+                    d2d_ctx.SetTarget(&target_image);
+                    d2d_ctx.BeginDraw();
+                    d2d_ctx.SetDpi(96.0, 96.0);
+                    d2d_ctx.SetTransform(&base_transform);
+                    d2d_ctx.Clear(Some(&clear));
+                    self.draw_detached_settings(canvas, input, false);
+                    d2d_ctx.SetTransform(&Matrix3x2::identity());
+                    d2d_ctx.EndDraw(None, None)?;
+                    swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub fn render(&mut self, input: &RenderFrameInput<'_>) -> windows::core::Result<()> {
         let scale = self.dpi_scale.clamp(0.5, 4.0);
         let shelf_rect = if input.shelf.visible && input.pill_opacity > 0.02 {
-            shelf_pill_rect(
+            shelf_pill_rect_with_position(
                 input.pill,
                 input.mode,
                 input.shelf.open,
                 input.shelf.items.len(),
+                input.config.shelf_position,
             )
         } else {
             None
         };
         let left_anti_rect = if input.anti_secondary.is_some() && input.pill_opacity > 0.02 {
-            left_anti_pill_rect(input.pill, input.mode)
+            secondary_anti_pill_rect(input.pill, input.mode, input.config.shelf_position)
         } else {
             None
         };
@@ -672,7 +903,6 @@ impl IslandRenderer {
                     IslandMode::Slim
                         | IslandMode::AntiExpanded
                         | IslandMode::AppNotification
-                        | IslandMode::Settings
                         | IslandMode::AudioDevices
                         | IslandMode::Notice
                 )
@@ -716,6 +946,11 @@ impl IslandRenderer {
                     has_backdrop,
                     allow_custom_theme,
                     input.config.theme_dark_overlay_pct,
+                    (
+                        input.config.theme_focus_x,
+                        input.config.theme_focus_y,
+                        input.config.theme_zoom_pct,
+                    ),
                     show_media_aura,
                     anti_emphasis.as_ref(),
                 );
@@ -747,6 +982,9 @@ impl IslandRenderer {
             }
         }
         if let Some(s_rect) = shelf_rect {
+            let show_shelf_theme = input.config.theme_bg_enabled
+                && input.config.shelf_theme_bg_enabled
+                && self.custom_theme_brush.is_some();
             unsafe {
                 self.draw_shelf_surface(
                     canvas,
@@ -754,6 +992,13 @@ impl IslandRenderer {
                     input.shelf,
                     input.pill_opacity,
                     has_backdrop,
+                    show_shelf_theme,
+                    input.config.theme_dark_overlay_pct,
+                    (
+                        input.config.theme_focus_x,
+                        input.config.theme_focus_y,
+                        input.config.theme_zoom_pct,
+                    ),
                     input.hovered_action,
                 );
             }
@@ -762,28 +1007,39 @@ impl IslandRenderer {
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pill_shell(
-        &self,
+        &mut self,
         canvas: DrawCanvas<'_>,
         pill: PillRectDip,
         opacity: f32,
         has_backdrop: bool,
         show_custom_theme: bool,
         theme_dark_overlay_pct: u8,
+        theme_crop: (u8, u8, u8),
         show_media_aura: bool,
         emphasis_border: Option<&ID2D1SolidColorBrush>,
     ) {
         let top = pill.top + 0.5;
         let bottom = pill.top + pill.height - 0.5;
         let center_x = pill.left + pill.width * 0.5;
-        let rounded = D2D1_ROUNDED_RECT {
+        let fill_rounded = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: pill.left + 0.5,
-                top,
-                right: pill.left + pill.width - 0.5,
-                bottom,
+                left: pill.left,
+                top: pill.top,
+                right: pill.left + pill.width,
+                bottom: pill.top + pill.height,
             },
             radiusX: pill.corner_radius,
             radiusY: pill.corner_radius,
+        };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: pill.left + 0.55,
+                top: pill.top + 0.55,
+                right: pill.left + pill.width - 0.55,
+                bottom: pill.top + pill.height - 0.55,
+            },
+            radiusX: (pill.corner_radius - 0.55).max(1.0),
+            radiusY: (pill.corner_radius - 0.55).max(1.0),
         };
         let inner_rim_rect = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -810,31 +1066,48 @@ impl IslandRenderer {
         let has_video_aura = !has_custom_theme && show_media_aura && self.artwork_aura_brush.is_some();
 
         unsafe {
-            if !has_backdrop {
+            if !has_backdrop || has_custom_theme {
                 self.brushes.bg.SetOpacity(opacity);
-                canvas.ctx.FillRoundedRectangle(&rounded, &self.brushes.bg);
+                canvas.ctx.FillRoundedRectangle(&fill_rounded, &self.brushes.bg);
             }
 
             if has_custom_theme
-                && let Some(theme_brush) = &self.custom_theme_brush
+                && let Some(theme_brush) = self.custom_theme_brush.clone()
                 && self.custom_theme_size_px.0 > 0
                 && self.custom_theme_size_px.1 > 0
             {
-                let dst = rounded.rect;
+                let dst = fill_rounded.rect;
                 let (bw, bh) = self.custom_theme_size_px;
                 let dst_w = (dst.right - dst.left).max(1.0);
                 let dst_h = (dst.bottom - dst.top).max(1.0);
-                let crop = compute_cover_crop_rect((bw, bh), dst_w, dst_h);
-                let mat = bitmap_rect_transform(crop.left, crop.top, crop.right, crop.bottom, dst);
-                theme_brush.SetTransform(&mat);
-                theme_brush.SetOpacity(opacity * 0.90);
-                canvas.ctx.FillRoundedRectangle(&rounded, theme_brush);
+                let crop = compute_cover_crop_rect_with_focus(
+                    (bw, bh),
+                    dst_w,
+                    dst_h,
+                    theme_crop.0,
+                    theme_crop.1,
+                    theme_crop.2,
+                );
+                self.fill_rounded_custom_theme(
+                    canvas,
+                    &fill_rounded,
+                    &theme_brush,
+                    (bw, bh),
+                    crop,
+                    opacity * 0.96,
+                );
 
-                // Phủ lớp tối theo tỷ lệ người dùng chỉnh (0%..100%) trên ảnh nền.
+                // Lớp kính đọc chữ nhẹ + lớp phủ tối theo tỷ lệ người dùng chỉnh (0%..100%).
+                self.brushes.glass_fill.SetStartPoint(start);
+                self.brushes.glass_fill.SetEndPoint(end);
+                self.brushes.glass_fill.SetOpacity(opacity * 0.28);
+                canvas
+                    .ctx
+                    .FillRoundedRectangle(&fill_rounded, &self.brushes.glass_fill);
                 let dark_alpha = (theme_dark_overlay_pct.min(100) as f32) / 100.0;
                 if dark_alpha > 0.005 {
                     self.brushes.bg.SetOpacity(opacity * dark_alpha);
-                    canvas.ctx.FillRoundedRectangle(&rounded, &self.brushes.bg);
+                    canvas.ctx.FillRoundedRectangle(&fill_rounded, &self.brushes.bg);
                 }
             } else if has_video_aura && let Some(aura_brush) = &self.artwork_aura_brush {
                 // Giữ lớp nền khói tối đủ đầm (~0.48-0.56) dưới aura để nền trắng không tẩy nhạt màu video.
@@ -843,13 +1116,13 @@ impl IslandRenderer {
                 self.brushes.glass_fill.SetOpacity(opacity * 0.78);
                 canvas
                     .ctx
-                    .FillRoundedRectangle(&rounded, &self.brushes.glass_fill);
+                    .FillRoundedRectangle(&fill_rounded, &self.brushes.glass_fill);
 
-                let dst = rounded.rect;
+                let dst = fill_rounded.rect;
                 let mat = bitmap_rect_transform(0.0, 0.0, 16.0, 10.0, dst);
                 aura_brush.SetTransform(&mat);
                 aura_brush.SetOpacity(opacity * 0.54);
-                canvas.ctx.FillRoundedRectangle(&rounded, aura_brush);
+                canvas.ctx.FillRoundedRectangle(&fill_rounded, aura_brush);
             } else {
                 // Giữ độ đầm kính khói tối đầy đủ khi không có aura (Settings/Slim/chờ) để tránh lóa trên nền trắng.
                 self.brushes.glass_fill.SetStartPoint(start);
@@ -857,14 +1130,10 @@ impl IslandRenderer {
                 self.brushes.glass_fill.SetOpacity(opacity);
                 canvas
                     .ctx
-                    .FillRoundedRectangle(&rounded, &self.brushes.glass_fill);
+                    .FillRoundedRectangle(&fill_rounded, &self.brushes.glass_fill);
             }
 
-            let glow_scale = if has_custom_theme || has_video_aura {
-                0.92
-            } else {
-                0.24
-            };
+            let glow_scale = if has_video_aura { 0.92 } else { 0.24 };
             self.ambient_glow_brush.SetCenter(glow_center);
             self.ambient_glow_brush
                 .SetRadiusX((pill.width * 0.62).max(40.0));
@@ -873,18 +1142,26 @@ impl IslandRenderer {
             self.ambient_glow_brush.SetOpacity(opacity * glow_scale);
             canvas
                 .ctx
-                .FillRoundedRectangle(&rounded, &self.ambient_glow_brush);
+                .FillRoundedRectangle(&fill_rounded, &self.ambient_glow_brush);
 
             self.brushes.glass_sheen.SetStartPoint(start);
             self.brushes.glass_sheen.SetEndPoint(end);
-            self.brushes.glass_sheen.SetOpacity(opacity);
+            self.brushes.glass_sheen.SetOpacity(if has_custom_theme {
+                opacity * 0.36
+            } else {
+                opacity
+            });
             canvas
                 .ctx
-                .FillRoundedRectangle(&rounded, &self.brushes.glass_sheen);
+                .FillRoundedRectangle(&fill_rounded, &self.brushes.glass_sheen);
 
             self.brushes.glass_inner_rim.SetStartPoint(start);
             self.brushes.glass_inner_rim.SetEndPoint(end);
-            self.brushes.glass_inner_rim.SetOpacity(opacity);
+            self.brushes.glass_inner_rim.SetOpacity(if has_custom_theme {
+                opacity * 0.45
+            } else {
+                opacity
+            });
             canvas.ctx.DrawRoundedRectangle(
                 &inner_rim_rect,
                 &self.brushes.glass_inner_rim,
@@ -892,13 +1169,15 @@ impl IslandRenderer {
                 None,
             );
 
-            self.brushes.glass_edge_shadow.SetOpacity(opacity);
-            canvas.ctx.DrawRoundedRectangle(
-                &rounded,
-                &self.brushes.glass_edge_shadow,
-                2.0,
-                None,
-            );
+            if !has_custom_theme {
+                self.brushes.glass_edge_shadow.SetOpacity(opacity);
+                canvas.ctx.DrawRoundedRectangle(
+                    &rounded,
+                    &self.brushes.glass_edge_shadow,
+                    2.0,
+                    None,
+                );
+            }
 
             self.brushes.glass_border.SetStartPoint(start);
             self.brushes.glass_border.SetEndPoint(end);
@@ -914,6 +1193,101 @@ impl IslandRenderer {
                     .DrawRoundedRectangle(&rounded, alert_brush, 1.65, None);
                 alert_brush.SetOpacity(1.0);
             }
+        }
+    }
+
+    fn get_or_create_rounded_geometry(
+        &mut self,
+        rounded: &D2D1_ROUNDED_RECT,
+    ) -> Option<ID2D1Geometry> {
+        let key = [
+            (rounded.rect.left * 10.0).round() as i32,
+            (rounded.rect.top * 10.0).round() as i32,
+            (rounded.rect.right * 10.0).round() as i32,
+            (rounded.rect.bottom * 10.0).round() as i32,
+            (rounded.radiusX * 10.0).round() as i32,
+        ];
+        if let Some(idx) = self.geom_cache.iter().rposition(|e| e.key == key) {
+            if idx + 1 < self.geom_cache.len() {
+                let hit = self.geom_cache.remove(idx);
+                self.geom_cache.push(hit);
+            }
+            return self.geom_cache.last().map(|e| e.geom.clone());
+        }
+        let geom = unsafe { self.d2d_factory.CreateRoundedRectangleGeometry(rounded) }.ok()?;
+        let geom_base: ID2D1Geometry = geom.cast().ok()?;
+        if self.geom_cache.len() >= MAX_ROUNDED_GEOM_CACHE {
+            self.geom_cache.remove(0);
+        }
+        self.geom_cache.push(CachedRoundedGeometry {
+            key,
+            geom: geom_base.clone(),
+        });
+        Some(geom_base)
+    }
+
+    unsafe fn fill_rounded_custom_theme(
+        &mut self,
+        canvas: DrawCanvas<'_>,
+        rounded: &D2D1_ROUNDED_RECT,
+        theme_brush: &ID2D1BitmapBrush,
+        src_size: (u32, u32),
+        crop: D2D_RECT_F,
+        opacity: f32,
+    ) {
+        let dst = rounded.rect;
+        let wf = src_size.0.max(1) as f32;
+        let hf = src_size.1.max(1) as f32;
+        let mat = bitmap_rect_transform(crop.left, crop.top, crop.right, crop.bottom, dst);
+        unsafe {
+            theme_brush.SetTransform(&mat);
+            theme_brush.SetOpacity(opacity.clamp(0.0, 1.0));
+        }
+        let full_cover = crop.left >= -0.5
+            && crop.top >= -0.5
+            && crop.right <= wf + 0.5
+            && crop.bottom <= hf + 0.5;
+        if full_cover {
+            unsafe {
+                canvas.ctx.FillRoundedRectangle(rounded, theme_brush);
+                theme_brush.SetOpacity(1.0);
+            }
+            return;
+        }
+
+        let dst_w = (dst.right - dst.left).max(1.0);
+        let dst_h = (dst.bottom - dst.top).max(1.0);
+        let crop_w = (crop.right - crop.left).max(1.0);
+        let crop_h = (crop.bottom - crop.top).max(1.0);
+        let img_dst = D2D_RECT_F {
+            left: dst.left + (0.0 - crop.left) / crop_w * dst_w,
+            top: dst.top + (0.0 - crop.top) / crop_h * dst_h,
+            right: dst.left + (wf - crop.left) / crop_w * dst_w,
+            bottom: dst.top + (hf - crop.top) / crop_h * dst_h,
+        };
+        let Some(geom_base) = self.get_or_create_rounded_geometry(rounded) else {
+            unsafe {
+                canvas.ctx.FillRoundedRectangle(rounded, theme_brush);
+                theme_brush.SetOpacity(1.0);
+            }
+            return;
+        };
+        let mut layer_params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: dst,
+            geometricMask: ManuallyDrop::new(Some(geom_base)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            canvas.ctx.PushLayer(&layer_params, &self.clip_layer);
+            ManuallyDrop::drop(&mut layer_params.geometricMask);
+            ManuallyDrop::drop(&mut layer_params.opacityBrush);
+            canvas.ctx.FillRectangle(&img_dst, theme_brush);
+            canvas.ctx.PopLayer();
+            theme_brush.SetOpacity(1.0);
         }
     }
 
@@ -945,13 +1319,7 @@ impl IslandRenderer {
                 radiusY: (input.pill.corner_radius - 1.0).max(1.0),
             };
 
-            let Ok(geom) = (unsafe {
-                self.d2d_factory
-                    .CreateRoundedRectangleGeometry(&inner_rounded)
-            }) else {
-                return;
-            };
-            let Ok(geom_base): windows::core::Result<ID2D1Geometry> = geom.cast() else {
+            let Some(geom_base) = self.get_or_create_rounded_geometry(&inner_rounded) else {
                 return;
             };
 
@@ -979,7 +1347,6 @@ impl IslandRenderer {
             IslandMode::Expanded => unsafe { self.draw_expanded(canvas, input) },
             IslandMode::AntiExpanded => unsafe { self.draw_anti_expanded(canvas, input) },
             IslandMode::AppNotification => unsafe { self.draw_app_notification(canvas, input) },
-            IslandMode::Settings => unsafe { self.draw_settings(canvas, input) },
             IslandMode::AudioDevices => unsafe { self.draw_audio_devices(canvas, input) },
             IslandMode::Notice => unsafe { self.draw_notice(canvas, input) },
             IslandMode::Hidden => {}
@@ -1002,10 +1369,14 @@ impl IslandRenderer {
         let w_tenth = (max_w * 10.0).round() as i32;
         let h_tenth = (max_h * 10.0).round() as i32;
 
-        if let Some(idx) = self.text_cache.iter().position(|e| {
+        if let Some(idx) = self.text_cache.iter().rposition(|e| {
             e.slot == slot && e.w_tenth == w_tenth && e.h_tenth == h_tenth && e.text == text
         }) {
-            return Some(self.text_cache[idx].layout.clone());
+            if idx + 1 < self.text_cache.len() {
+                let hit = self.text_cache.remove(idx);
+                self.text_cache.push(hit);
+            }
+            return self.text_cache.last().map(|e| e.layout.clone());
         }
 
         self.utf16_scratch.clear();
@@ -1016,7 +1387,7 @@ impl IslandRenderer {
                 .CreateTextLayout(&self.utf16_scratch, format, max_w, max_h)
         }
         .ok()?;
-        if self.text_cache.len() >= 32 {
+        if self.text_cache.len() >= MAX_TEXT_LAYOUT_CACHE {
             self.text_cache.remove(0);
         }
         self.text_cache.push(TextLayoutCacheEntry {
@@ -1222,7 +1593,6 @@ fn mode_content_reveal_alpha(pill: PillRectDip, mode: IslandMode, target_h: f32)
             let shrink_fade = ((260.0 - pill.height) / 60.0).clamp(0.0, 1.0);
             grow_fade.min(shrink_fade)
         }
-        IslandMode::Settings => ((pill.height - 175.0) / 80.0).clamp(0.0, 1.0),
         IslandMode::AudioDevices | IslandMode::AppNotification => {
             let start = (target_h * 0.45).min(120.0);
             let span = (target_h * 0.35).max(36.0);

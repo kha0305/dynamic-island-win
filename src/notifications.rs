@@ -3,9 +3,9 @@ use std::fs;
 use std::mem::size_of;
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     ReadDirectoryChangesW,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
@@ -41,8 +44,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_TextControlTypeId, UnhookWinEvent,
 };
 use windows::Win32::UI::Shell::{
-    AO_NONE, ApplicationActivationManager, IApplicationActivationManager, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
+    AO_NONE, ApplicationActivationManager, BHID_EnumItems, IApplicationActivationManager,
+    IEnumShellItems, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIGDN,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_SHOW, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
@@ -57,7 +62,8 @@ use crate::media::{DecodedArtwork, compute_scaled_dimensions, friendly_source_na
 use crate::tray::to_wide_null;
 
 pub const WM_APP_NOTIFICATION: u32 = WM_APP + 11;
-const MAX_APP_ICON_CACHE: usize = 16;
+const MAX_APP_ICON_CACHE: usize = 64;
+const MAX_KNOWN_APPS_SCAN: usize = 160;
 const TARGET_APP_ICON_PX: u32 = 48;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 const SQLITE_ROW: c_int = 100;
@@ -76,10 +82,11 @@ pub struct AppNotificationPayload {
     pub icon: Option<DecodedArtwork>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct KnownNotifyApp {
     pub aumid: String,
     pub display_name: String,
+    pub icon: Option<DecodedArtwork>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +112,8 @@ static BANNER_HOOK_SINK: OnceLock<Mutex<Option<BannerHookSink>>> = OnceLock::new
 pub struct NotificationWorker {
     stop_event: HANDLE,
     wake_event: HANDLE,
+    scan_requested: Arc<AtomicBool>,
+    icons_requested: Arc<AtomicBool>,
     hook: Option<HWINEVENTHOOK>,
     event_rx: Receiver<NotificationWorkerEvent>,
     handle: Option<JoinHandle<()>>,
@@ -125,6 +134,10 @@ impl NotificationWorker {
         let stop_raw = stop_event.0 as isize;
         let wake_raw = wake_event.0 as isize;
         let hwnd_raw = hwnd.0 as isize;
+        let scan_requested = Arc::new(AtomicBool::new(false));
+        let scan_flag = Arc::clone(&scan_requested);
+        let icons_requested = Arc::new(AtomicBool::new(false));
+        let icons_flag = Arc::clone(&icons_requested);
         let (event_tx, event_rx) = mpsc::channel::<NotificationWorkerEvent>();
         let (banner_tx, banner_rx) = mpsc::channel::<BannerCandidate>();
 
@@ -151,17 +164,45 @@ impl NotificationWorker {
         let handle = thread::Builder::new()
             .name(String::from("wpn-notification-worker"))
             .spawn(move || {
-                notification_worker_loop(hwnd_raw, stop_raw, wake_raw, event_tx, banner_rx);
+                notification_worker_loop(
+                    hwnd_raw,
+                    stop_raw,
+                    wake_raw,
+                    scan_flag,
+                    icons_flag,
+                    event_tx,
+                    banner_rx,
+                );
             })
             .ok();
 
         Some(Self {
             stop_event,
             wake_event,
+            scan_requested,
+            icons_requested,
             hook,
             event_rx,
             handle,
         })
+    }
+
+    pub fn request_app_scan(&self) {
+        self.scan_requested.store(true, Ordering::Release);
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.wake_event);
+            }
+        }
+    }
+
+    pub fn request_known_apps_icons(&self) {
+        self.icons_requested.store(true, Ordering::Release);
+        if !self.wake_event.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.wake_event);
+            }
+        }
     }
 
     pub fn drain_events(&self) -> Vec<NotificationWorkerEvent> {
@@ -691,6 +732,8 @@ fn notification_worker_loop(
     hwnd_raw: isize,
     stop_raw: isize,
     wake_raw: isize,
+    scan_flag: Arc<AtomicBool>,
+    icons_flag: Arc<AtomicBool>,
     event_tx: Sender<NotificationWorkerEvent>,
     banner_rx: Receiver<BannerCandidate>,
 ) {
@@ -743,6 +786,24 @@ fn notification_worker_loop(
                 continue;
             }
             let _ = watcher.arm();
+        }
+        if scan_flag.swap(false, Ordering::AcqRel) {
+            let apps = scan_all_installed_apps(&sqlite, &db_path);
+            if !apps.is_empty() {
+                known_apps_cache = apps.clone();
+            }
+            let _ = event_tx.send(NotificationWorkerEvent::KnownApps(apps));
+            notify_ui(hwnd_raw);
+        } else if icons_flag.swap(false, Ordering::AcqRel)
+            && db_path.is_file()
+            && let Some((_copy, db)) = open_snapshot_db(&sqlite, &db_path)
+        {
+            let apps = query_known_apps(&sqlite, db.1, true);
+            if !apps.is_empty() {
+                known_apps_cache = apps.clone();
+            }
+            let _ = event_tx.send(NotificationWorkerEvent::KnownApps(apps));
+            notify_ui(hwnd_raw);
         }
 
         let mut candidates = Vec::new();
@@ -1233,7 +1294,7 @@ fn read_initial_wpn_state(sqlite: &WinSqlite3Api, src_db: &Path) -> (i64, Vec<Kn
             }
         }
     }
-    let apps = query_known_apps(sqlite, db.1);
+    let apps = query_known_apps(sqlite, db.1, false);
     (max_id, apps)
 }
 
@@ -1290,16 +1351,21 @@ fn read_new_wpn_toasts(
     let apps = if rows.is_empty() {
         Vec::new()
     } else {
-        query_known_apps(sqlite, db.1)
+        query_known_apps(sqlite, db.1, false)
     };
     (max_id, rows, apps)
 }
 
-fn query_known_apps(sqlite: &WinSqlite3Api, db: *mut c_void) -> Vec<KnownNotifyApp> {
+fn query_known_apps(
+    sqlite: &WinSqlite3Api,
+    db: *mut c_void,
+    load_icons: bool,
+) -> Vec<KnownNotifyApp> {
     let mut apps = Vec::new();
-    let sql_str = "SELECT nh.PrimaryId, COALESCE(ha.AssetValue, '') \
+    let sql_str = "SELECT nh.PrimaryId, COALESCE(ha.AssetValue, ''), COALESCE(hi.AssetValue, '') \
                    FROM NotificationHandler nh \
                    LEFT JOIN HandlerAssets ha ON ha.HandlerId = nh.RecordId AND ha.AssetKey = 'DisplayName' \
+                   LEFT JOIN HandlerAssets hi ON hi.HandlerId = nh.RecordId AND hi.AssetKey = 'IconUri' \
                    WHERE EXISTS (SELECT 1 FROM Notification n WHERE n.HandlerId = nh.RecordId AND LOWER(n.Type) = 'toast') \
                    OR ( \
                        EXISTS (SELECT 1 FROM HandlerSettings hs WHERE hs.HandlerId = nh.RecordId AND hs.SettingKey = 's:toast' AND hs.Value = 1) \
@@ -1324,7 +1390,7 @@ fn query_known_apps(sqlite: &WinSqlite3Api, db: *mut c_void) -> Vec<KnownNotifyA
                        AND nh.PrimaryId NOT LIKE 'Microsoft.ConnectedDevicePlatform.%' \
                        AND LOWER(nh.PrimaryId) != 'consentcoordinator' \
                    ) \
-                   ORDER BY nh.ModifiedTime DESC LIMIT 28;";
+                   ORDER BY nh.ModifiedTime DESC LIMIT 120;";
     let Ok(sql) = CString::new(sql_str) else {
         return apps;
     };
@@ -1335,17 +1401,39 @@ fn query_known_apps(sqlite: &WinSqlite3Api, db: *mut c_void) -> Vec<KnownNotifyA
         return apps;
     }
     let _guard = StmtGuard(sqlite, stmt);
+    let wic: Option<IWICImagingFactory> = if load_icons {
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()
+    } else {
+        None
+    };
     while unsafe { (sqlite.step)(stmt) } == SQLITE_ROW {
         let aumid = read_col_string(sqlite, stmt, 0);
         let asset_name = read_col_string(sqlite, stmt, 1);
+        let asset_icon = read_col_string(sqlite, stmt, 2);
         let trimmed = aumid.trim();
         if trimmed.is_empty() || apps.iter().any(|a: &KnownNotifyApp| a.aumid.eq_ignore_ascii_case(trimmed)) {
             continue;
         }
-        let display_name = resolve_app_display_name(trimmed, &asset_name);
+        let mut display_name = resolve_app_display_name(trimmed, &asset_name);
+        if load_icons
+            && (display_name.eq_ignore_ascii_case("App")
+                || display_name == "Thông báo"
+                || display_name.contains('.'))
+        {
+            let apps_folder = format!("shell:AppsFolder\\{trimmed}");
+            if let Some(shell_name) = load_shell_item_display_name(&apps_folder) {
+                display_name = shell_name;
+            }
+        }
+        let icon = if load_icons {
+            extract_app_icon(trimmed, &asset_icon, wic.as_ref())
+        } else {
+            None
+        };
         apps.push(KnownNotifyApp {
             aumid: trimmed.to_string(),
             display_name,
+            icon,
         });
     }
     apps
@@ -1594,6 +1682,131 @@ fn extract_dominant_rgb_u8(art: &DecodedArtwork) -> Option<[u8; 3]> {
     (best_score > 0.10).then_some(best_rgb)
 }
 
+fn normalize_asset_icon_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("file:///") {
+        let win_path = rest.replace('/', "\\");
+        return (!win_path.is_empty()).then(|| PathBuf::from(win_path));
+    }
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let win_path = rest.replace('/', "\\");
+        return (!win_path.is_empty()).then(|| PathBuf::from(win_path));
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+fn load_shell_item_display_name(parsing_name: &str) -> Option<String> {
+    let wide = to_wide_null(parsing_name);
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+    shell_item_display_name(&item, SIGDN_NORMALDISPLAY)
+}
+
+fn shell_item_display_name(item: &IShellItem, flags: SIGDN) -> Option<String> {
+    let pwstr = unsafe { item.GetDisplayName(flags) }.ok()?;
+    let name = unsafe { pwstr.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
+    name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn is_noise_installed_app(aumid: &str, display_name: &str) -> bool {
+    let id = aumid.to_ascii_lowercase();
+    let name = display_name.to_ascii_lowercase();
+    name.starts_with("ms-resource:")
+        || name.starts_with("uninstall")
+        || name.starts_with("gỡ cài đặt")
+        || name.ends_with(".url")
+        || id.starts_with("microsoftwindows.")
+        || id.starts_with("windows.")
+        || id.starts_with("microsoft.lockapp")
+        || id.starts_with("microsoft.ecapp")
+        || id.starts_with("microsoft.win32webviewhost")
+        || id.starts_with("microsoft.windows.")
+        || id.starts_with("microsoft.ui.")
+        || id.starts_with("microsoft.accountscontrol")
+        || id.starts_with("microsoft.bioenrollment")
+        || id.starts_with("microsoft.creddialoghost")
+        || id.starts_with("notifyicongeneratedaumid_")
+        || id.starts_with("microsoft.connecteddeviceplatform.")
+}
+
+fn scan_all_installed_apps(sqlite: &WinSqlite3Api, db_path: &Path) -> Vec<KnownNotifyApp> {
+    let mut apps = if db_path.is_file()
+        && let Some((_copy, db)) = open_snapshot_db(sqlite, db_path)
+    {
+        query_known_apps(sqlite, db.1, true)
+    } else {
+        Vec::new()
+    };
+    scan_apps_folder_into(&mut apps, MAX_KNOWN_APPS_SCAN);
+    apps.sort_by_key(|a| a.display_name.to_ascii_lowercase());
+    apps
+}
+
+fn scan_apps_folder_into(out: &mut Vec<KnownNotifyApp>, limit: usize) {
+    let wide = to_wide_null("shell:AppsFolder");
+    let Ok(folder): windows::core::Result<IShellItem> =
+        (unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) })
+    else {
+        return;
+    };
+    let Ok(enum_items): windows::core::Result<IEnumShellItems> =
+        (unsafe { folder.BindToHandler(None, &BHID_EnumItems) })
+    else {
+        return;
+    };
+    let mut item_buf: [Option<IShellItem>; 1] = [None];
+    while out.len() < limit {
+        let mut fetched = 0_u32;
+        if unsafe { enum_items.Next(&mut item_buf, Some(&mut fetched)) }.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(item) = item_buf[0].take() else {
+            break;
+        };
+        let Some(raw_id) = shell_item_display_name(&item, SIGDN_PARENTRELATIVEPARSING)
+            .or_else(|| shell_item_display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING))
+        else {
+            continue;
+        };
+        let Some(display_name) = shell_item_display_name(&item, SIGDN_NORMALDISPLAY) else {
+            continue;
+        };
+        if is_noise_installed_app(&raw_id, &display_name) {
+            continue;
+        }
+        if out.iter().any(|e| {
+            e.aumid.eq_ignore_ascii_case(&raw_id)
+                || e.display_name.eq_ignore_ascii_case(&display_name)
+        }) {
+            continue;
+        }
+        let icon = item
+            .cast::<IShellItemImageFactory>()
+            .ok()
+            .and_then(|factory| {
+                let size = SIZE {
+                    cx: TARGET_APP_ICON_PX as i32,
+                    cy: TARGET_APP_ICON_PX as i32,
+                };
+                let hbmp = unsafe {
+                    factory.GetImage(size, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+                }
+                .ok()?;
+                let _guard = HBitmapGuard(hbmp);
+                hbitmap_to_pbgra(hbmp)
+            });
+        out.push(KnownNotifyApp {
+            aumid: raw_id,
+            display_name,
+            icon,
+        });
+    }
+}
+
 fn extract_app_icon(
     aumid: &str,
     asset_icon: &str,
@@ -1608,17 +1821,14 @@ fn extract_app_icon(
     if let Some(art) = load_shell_item_icon(&apps_folder) {
         return Some(art);
     }
-    if !asset_icon.trim().is_empty()
+    if let Some(p) = normalize_asset_icon_path(asset_icon)
         && let Some(factory) = wic
+        && p.is_file()
+        && let Ok(bytes) = fs::read(&p)
+        && bytes.len() <= 2 * 1024 * 1024
+        && let Some(art) = decode_icon_bytes_wic(factory, &bytes)
     {
-        let p = Path::new(asset_icon.trim());
-        if p.is_file()
-            && let Ok(bytes) = fs::read(p)
-            && bytes.len() <= 2 * 1024 * 1024
-            && let Some(art) = decode_icon_bytes_wic(factory, &bytes)
-        {
-            return Some(art);
-        }
+        return Some(art);
     }
     if Path::new(aumid).is_file() {
         return load_shell_item_icon(aumid);

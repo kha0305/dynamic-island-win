@@ -104,6 +104,111 @@ pub(super) struct WinRtBackdropLayer {
     pub(super) blur_effect_active: bool,
 }
 
+pub(super) enum DetachedSurfaceHost {
+    WinRtGlass {
+        _target: DesktopWindowTarget,
+        root: ContainerVisual,
+        backdrop: Option<WinRtBackdropLayer>,
+        graphics_device: CompositionGraphicsDevice,
+        _drawing_surface: CompositionDrawingSurface,
+        surface_brush: CompositionSurfaceBrush,
+        surface_interop: ICompositionDrawingSurfaceInterop,
+        content_visual: SpriteVisual,
+    },
+    DirectCompFallback {
+        device: IDCompositionDevice,
+        _target: IDCompositionTarget,
+        _visual: IDCompositionVisual,
+        swap_chain: IDXGISwapChain1,
+        target_bitmap: Option<ID2D1Bitmap1>,
+    },
+}
+
+impl DetachedSurfaceHost {
+    pub(super) fn has_live_backdrop(&self) -> bool {
+        matches!(
+            self,
+            Self::WinRtGlass {
+                backdrop: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(super) fn update_backdrop(&mut self, w_dip: f32, h_dip: f32, corner_radius: f32, dpi_scale: f32) {
+        let Self::WinRtGlass {
+            backdrop: Some(layer),
+            ..
+        } = self
+        else {
+            return;
+        };
+        let rect = PillRectDip {
+            left: 0.0,
+            top: 0.0,
+            width: w_dip.max(1.0),
+            height: h_dip.max(1.0),
+            corner_radius,
+        };
+        update_layer_geometry(layer, rect, 1.0, dpi_scale);
+    }
+
+    pub(super) fn resize(
+        &mut self,
+        d2d_context: &ID2D1DeviceContext,
+        surface_w_px: f32,
+        surface_h_px: f32,
+    ) -> windows::core::Result<()> {
+        let w = surface_w_px.max(1.0);
+        let h = surface_h_px.max(1.0);
+        match self {
+            Self::WinRtGlass {
+                root,
+                backdrop,
+                graphics_device,
+                _drawing_surface,
+                surface_brush,
+                surface_interop,
+                content_visual,
+                ..
+            } => {
+                let (new_surface, new_interop) =
+                    create_drawing_surface(graphics_device, w, h)?;
+                surface_brush.SetSurface(&new_surface)?;
+                let sz = Vector2 { X: w, Y: h };
+                root.SetSize(sz)?;
+                content_visual.SetSize(sz)?;
+                *_drawing_surface = new_surface;
+                *surface_interop = new_interop;
+                if let Some(layer) = backdrop {
+                    layer.last_state = BackdropState::HIDDEN;
+                }
+                Ok(())
+            }
+            Self::DirectCompFallback {
+                device,
+                swap_chain,
+                target_bitmap,
+                ..
+            } => {
+                unsafe { d2d_context.SetTarget(None) };
+                *target_bitmap = None;
+                unsafe {
+                    swap_chain.ResizeBuffers(
+                        2,
+                        w.round() as u32,
+                        h.round() as u32,
+                        DXGI_FORMAT_B8G8R8A8_UNORM,
+                        Default::default(),
+                    )?;
+                }
+                *target_bitmap = Some(attach_swapchain_backbuffer(d2d_context, swap_chain)?);
+                unsafe { device.Commit() }
+            }
+        }
+    }
+}
+
 pub(super) enum CompositionHost {
     WinRtGlass {
         _dispatcher_queue: DispatcherQueueController,
@@ -144,27 +249,7 @@ impl CompositionHost {
             return Ok(winrt);
         }
 
-        let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
-            Width: surface_w_px.round() as u32,
-            Height: surface_h_px.round() as u32,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            Stereo: false.into(),
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            BufferCount: 2,
-            Scaling: DXGI_SCALING_STRETCH,
-            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-            Flags: 0,
-        };
-        let factory2: IDXGIFactory2 = factory6.cast()?;
-        let swap_chain = unsafe {
-            factory2.CreateSwapChainForComposition(d3d_device, &swap_chain_desc, None)
-        }?;
-
+        let swap_chain = create_composition_swapchain(d3d_device, factory6, surface_w_px, surface_h_px)?;
         let device: IDCompositionDevice = unsafe { DCompositionCreateDevice(dxgi_device) }?;
         let target = unsafe { device.CreateTargetForHwnd(hwnd, true) }?;
         let visual = unsafe { device.CreateVisual() }?;
@@ -180,6 +265,71 @@ impl CompositionHost {
             swap_chain,
             target_bitmap: None,
         })
+    }
+
+    pub(super) fn create_detached_host(
+        &self,
+        hwnd: HWND,
+        d3d_device: &ID3D11Device,
+        d2d_context: &ID2D1DeviceContext,
+        factory6: &IDXGIFactory6,
+        surface_w_px: f32,
+        surface_h_px: f32,
+    ) -> windows::core::Result<DetachedSurfaceHost> {
+        let w = surface_w_px.max(1.0);
+        let h = surface_h_px.max(1.0);
+        match self {
+            Self::WinRtGlass {
+                _compositor: compositor,
+                graphics_device,
+                ..
+            } => {
+                enable_dwm_host_backdrop(hwnd);
+                let (drawing_surface, surface_interop) =
+                    create_drawing_surface(graphics_device, w, h)?;
+                let surface_brush = compositor.CreateSurfaceBrushWithSurface(&drawing_surface)?;
+                configure_surface_brush(&surface_brush)?;
+                let root = compositor.CreateContainerVisual()?;
+                root.SetSize(Vector2 { X: w, Y: h })?;
+                let backdrop = create_winrt_backdrop_layer(compositor, &root);
+                let content_visual = compositor.CreateSpriteVisual()?;
+                content_visual.SetBrush(&surface_brush)?;
+                content_visual.SetSize(Vector2 { X: w, Y: h })?;
+                let content_base: Visual = content_visual.cast()?;
+                root.Children()?.InsertAtTop(&content_base)?;
+                let desktop_interop: ICompositorDesktopInterop = compositor.cast()?;
+                let target = unsafe { desktop_interop.CreateDesktopWindowTarget(hwnd, true) }?;
+                target.SetRoot(&root)?;
+                Ok(DetachedSurfaceHost::WinRtGlass {
+                    _target: target,
+                    root,
+                    backdrop,
+                    graphics_device: graphics_device.clone(),
+                    _drawing_surface: drawing_surface,
+                    surface_brush,
+                    surface_interop,
+                    content_visual,
+                })
+            }
+            Self::DirectCompFallback { device, .. } => {
+                let swap_chain = create_composition_swapchain(d3d_device, factory6, w, h)?;
+                let target = unsafe { device.CreateTargetForHwnd(hwnd, true) }?;
+                let visual = unsafe { device.CreateVisual() }?;
+                unsafe {
+                    visual.SetContent(&swap_chain)?;
+                    target.SetRoot(&visual)?;
+                    device.Commit()?;
+                }
+                let target_bitmap = Some(attach_swapchain_backbuffer(d2d_context, &swap_chain)?);
+                Ok(DetachedSurfaceHost::DirectCompFallback {
+                    device: device.clone(),
+                    _target: target,
+                    _visual: visual,
+                    swap_chain,
+                    target_bitmap,
+                })
+            }
+        }
     }
 
     pub(super) fn has_live_backdrop(&self) -> bool {
@@ -531,12 +681,7 @@ fn create_blurred_host_backdrop_brush(
     Ok((backdrop_brush.cast()?, false))
 }
 
-fn try_init_winrt_glass(
-    hwnd: HWND,
-    d2d_device: &ID2D1Device,
-    surface_w_px: f32,
-    surface_h_px: f32,
-) -> windows::core::Result<CompositionHost> {
+fn enable_dwm_host_backdrop(hwnd: HWND) {
     let use_host_backdrop = TRUE;
     unsafe {
         let _ = DwmSetWindowAttribute(
@@ -553,11 +698,39 @@ fn try_init_winrt_glass(
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
+}
 
-    let dispatcher_queue = create_dispatcher_queue_current_thread()?;
-    let compositor = Compositor::new()?;
-    let interop: ICompositorInterop = compositor.cast()?;
-    let graphics_device = unsafe { interop.CreateGraphicsDevice(d2d_device) }?;
+fn create_composition_swapchain(
+    d3d_device: &ID3D11Device,
+    factory6: &IDXGIFactory6,
+    surface_w_px: f32,
+    surface_h_px: f32,
+) -> windows::core::Result<IDXGISwapChain1> {
+    let swap_chain_desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: surface_w_px.round().max(1.0) as u32,
+        Height: surface_h_px.round().max(1.0) as u32,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Stereo: false.into(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        Flags: 0,
+    };
+    let factory2: IDXGIFactory2 = factory6.cast()?;
+    unsafe { factory2.CreateSwapChainForComposition(d3d_device, &swap_chain_desc, None) }
+}
+
+fn create_drawing_surface(
+    graphics_device: &CompositionGraphicsDevice,
+    surface_w_px: f32,
+    surface_h_px: f32,
+) -> windows::core::Result<(CompositionDrawingSurface, ICompositionDrawingSurfaceInterop)> {
     let drawing_surface = graphics_device.CreateDrawingSurface(
         Size {
             Width: surface_w_px,
@@ -567,10 +740,32 @@ fn try_init_winrt_glass(
         DirectXAlphaMode::Premultiplied,
     )?;
     let surface_interop: ICompositionDrawingSurfaceInterop = drawing_surface.cast()?;
-    let surface_brush = compositor.CreateSurfaceBrushWithSurface(&drawing_surface)?;
+    Ok((drawing_surface, surface_interop))
+}
+
+fn configure_surface_brush(surface_brush: &CompositionSurfaceBrush) -> windows::core::Result<()> {
     surface_brush.SetStretch(CompositionStretch::Fill)?;
     surface_brush.SetHorizontalAlignmentRatio(0.0)?;
     surface_brush.SetVerticalAlignmentRatio(0.0)?;
+    Ok(())
+}
+
+fn try_init_winrt_glass(
+    hwnd: HWND,
+    d2d_device: &ID2D1Device,
+    surface_w_px: f32,
+    surface_h_px: f32,
+) -> windows::core::Result<CompositionHost> {
+    enable_dwm_host_backdrop(hwnd);
+
+    let dispatcher_queue = create_dispatcher_queue_current_thread()?;
+    let compositor = Compositor::new()?;
+    let interop: ICompositorInterop = compositor.cast()?;
+    let graphics_device = unsafe { interop.CreateGraphicsDevice(d2d_device) }?;
+    let (drawing_surface, surface_interop) =
+        create_drawing_surface(&graphics_device, surface_w_px, surface_h_px)?;
+    let surface_brush = compositor.CreateSurfaceBrushWithSurface(&drawing_surface)?;
+    configure_surface_brush(&surface_brush)?;
 
     let root = compositor.CreateContainerVisual()?;
     root.SetSize(Vector2 {

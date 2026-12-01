@@ -8,20 +8,24 @@ use windows::Win32::Graphics::Imaging::{
     WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FileOpenDialog, IFileOpenDialog,
     SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW,
+};
 use windows::core::{Interface, PCWSTR};
 
 use crate::config::app_data_dir;
 use crate::media::{DecodedArtwork, compute_scaled_dimensions};
-use crate::tray::to_wide_null;
+use crate::tray::{IDI_APP_ICON, to_wide_null};
 
 const MAX_THEME_FILE_BYTES: u64 = 25 * 1024 * 1024;
-const THEME_BG_MAX_DIM_PX: u32 = 240;
-const THEME_PREVIEW_MAX_DIM_PX: u32 = 112;
+const THEME_BG_MAX_DIM_PX: u32 = 1024;
+const THEME_PREVIEW_MAX_DIM_PX: u32 = 320;
 
 #[derive(Debug, Clone)]
 pub struct CustomThemeAssets {
@@ -30,15 +34,66 @@ pub struct CustomThemeAssets {
     pub preview: DecodedArtwork,
 }
 
+pub fn load_embedded_app_icon() -> Option<DecodedArtwork> {
+    let hmod = unsafe { GetModuleHandleW(None) }.ok()?;
+    let handle = unsafe {
+        LoadImageW(
+            Some(hmod.into()),
+            PCWSTR(IDI_APP_ICON as usize as *const u16),
+            IMAGE_ICON,
+            48,
+            48,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        )
+    }
+    .ok()?;
+    let hicon = HICON(handle.0);
+    if hicon.is_invalid() {
+        return None;
+    }
+    let wic: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let bmp = unsafe { wic.CreateBitmapFromHICON(hicon) }.ok()?;
+    let (mut w, mut h) = (0_u32, 0_u32);
+    unsafe { bmp.GetSize(&mut w, &mut h) }.ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let source: IWICBitmapSource = bmp.cast().ok()?;
+    let converter = unsafe { wic.CreateFormatConverter() }.ok()?;
+    unsafe {
+        converter.Initialize(
+            &source,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeMedianCut,
+        )
+    }
+    .ok()?;
+    let stride = w.checked_mul(4)?;
+    let len = (stride as usize).checked_mul(h as usize)?;
+    let mut bgra = vec![0_u8; len];
+    unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut bgra) }.ok()?;
+    Some(DecodedArtwork {
+        width: w,
+        height: h,
+        bgra,
+    })
+}
+
 pub fn blur_theme_artwork(base: &DecodedArtwork, blur_px: u8) -> DecodedArtwork {
     let mut out = base.clone();
     let clamped = blur_px.min(28);
     if clamped == 0 {
         return out;
     }
-    let radius = ((clamped as f32 * 0.52).round() as usize).clamp(1, 15);
+    let radius = ((clamped as f32 * 0.45).round() as usize).clamp(1, 13);
     box_blur_bgra(&mut out, radius);
-    box_blur_bgra(&mut out, (radius * 4 / 5).max(1));
+    if clamped >= 6 {
+        box_blur_bgra(&mut out, (radius * 3 / 4).max(1));
+    }
     out
 }
 
@@ -131,8 +186,12 @@ pub fn load_custom_theme_assets(file_name: &str) -> Option<CustomThemeAssets> {
     let bytes = fs::read(&path).ok()?;
     let wic: IWICImagingFactory =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok()?;
-    let preview = decode_scaled_bgra_wic(&wic, &bytes, THEME_PREVIEW_MAX_DIM_PX)?;
     let base_bg = decode_scaled_bgra_wic(&wic, &bytes, THEME_BG_MAX_DIM_PX)?;
+    let preview = if base_bg.width.max(base_bg.height) > THEME_PREVIEW_MAX_DIM_PX {
+        decode_scaled_bgra_wic(&wic, &bytes, THEME_PREVIEW_MAX_DIM_PX)?
+    } else {
+        base_bg.clone()
+    };
     Some(CustomThemeAssets {
         file_name: file_name.to_string(),
         base_bg,
@@ -217,47 +276,68 @@ pub fn box_blur_bgra(art: &mut DecodedArtwork, radius: usize) {
     }
     let mut tmp = vec![0_u8; w * h * 4];
     let r = radius as isize;
+    let denom = (radius * 2 + 1) as u32;
     let max_x = (w - 1) as isize;
     let max_y = (h - 1) as isize;
 
     for y in 0..h {
         let row = y * w;
-        for x in 0..w {
-            let (mut sb, mut sg, mut sr, mut sa, mut cnt) = (0_u32, 0_u32, 0_u32, 0_u32, 0_u32);
-            for dx in -r..=r {
-                let sx = (x as isize + dx).clamp(0, max_x) as usize;
-                let i = (row + sx) * 4;
-                sb += art.bgra[i] as u32;
-                sg += art.bgra[i + 1] as u32;
-                sr += art.bgra[i + 2] as u32;
-                sa += art.bgra[i + 3] as u32;
-                cnt += 1;
-            }
+        let (mut sb, mut sg, mut sr, mut sa) = (0_u32, 0_u32, 0_u32, 0_u32);
+        for k in -r..=r {
+            let sx = k.clamp(0, max_x) as usize;
+            let i = (row + sx) * 4;
+            sb += art.bgra[i] as u32;
+            sg += art.bgra[i + 1] as u32;
+            sr += art.bgra[i + 2] as u32;
+            sa += art.bgra[i + 3] as u32;
+        }
+        let out0 = row * 4;
+        tmp[out0] = (sb / denom) as u8;
+        tmp[out0 + 1] = (sg / denom) as u8;
+        tmp[out0 + 2] = (sr / denom) as u8;
+        tmp[out0 + 3] = (sa / denom) as u8;
+        for x in 1..w {
+            let out_i = (row + (x as isize - 1 - r).clamp(0, max_x) as usize) * 4;
+            let in_i = (row + (x as isize + r).clamp(0, max_x) as usize) * 4;
+            sb = sb + art.bgra[in_i] as u32 - art.bgra[out_i] as u32;
+            sg = sg + art.bgra[in_i + 1] as u32 - art.bgra[out_i + 1] as u32;
+            sr = sr + art.bgra[in_i + 2] as u32 - art.bgra[out_i + 2] as u32;
+            sa = sa + art.bgra[in_i + 3] as u32 - art.bgra[out_i + 3] as u32;
             let out = (row + x) * 4;
-            tmp[out] = (sb / cnt) as u8;
-            tmp[out + 1] = (sg / cnt) as u8;
-            tmp[out + 2] = (sr / cnt) as u8;
-            tmp[out + 3] = (sa / cnt) as u8;
+            tmp[out] = (sb / denom) as u8;
+            tmp[out + 1] = (sg / denom) as u8;
+            tmp[out + 2] = (sr / denom) as u8;
+            tmp[out + 3] = (sa / denom) as u8;
         }
     }
 
-    for y in 0..h {
-        for x in 0..w {
-            let (mut sb, mut sg, mut sr, mut sa, mut cnt) = (0_u32, 0_u32, 0_u32, 0_u32, 0_u32);
-            for dy in -r..=r {
-                let sy = (y as isize + dy).clamp(0, max_y) as usize;
-                let i = (sy * w + x) * 4;
-                sb += tmp[i] as u32;
-                sg += tmp[i + 1] as u32;
-                sr += tmp[i + 2] as u32;
-                sa += tmp[i + 3] as u32;
-                cnt += 1;
-            }
+    for x in 0..w {
+        let (mut sb, mut sg, mut sr, mut sa) = (0_u32, 0_u32, 0_u32, 0_u32);
+        for k in -r..=r {
+            let sy = k.clamp(0, max_y) as usize;
+            let i = (sy * w + x) * 4;
+            sb += tmp[i] as u32;
+            sg += tmp[i + 1] as u32;
+            sr += tmp[i + 2] as u32;
+            sa += tmp[i + 3] as u32;
+        }
+        let out0 = x * 4;
+        art.bgra[out0] = (sb / denom) as u8;
+        art.bgra[out0 + 1] = (sg / denom) as u8;
+        art.bgra[out0 + 2] = (sr / denom) as u8;
+        art.bgra[out0 + 3] = (sa / denom) as u8;
+        for y in 1..h {
+            let out_i = ((y as isize - 1 - r).clamp(0, max_y) as usize * w + x) * 4;
+            let in_i = ((y as isize + r).clamp(0, max_y) as usize * w + x) * 4;
+            sb = sb + tmp[in_i] as u32 - tmp[out_i] as u32;
+            sg = sg + tmp[in_i + 1] as u32 - tmp[out_i + 1] as u32;
+            sr = sr + tmp[in_i + 2] as u32 - tmp[out_i + 2] as u32;
+            sa = sa + tmp[in_i + 3] as u32 - tmp[out_i + 3] as u32;
             let out = (y * w + x) * 4;
-            art.bgra[out] = (sb / cnt) as u8;
-            art.bgra[out + 1] = (sg / cnt) as u8;
-            art.bgra[out + 2] = (sr / cnt) as u8;
-            art.bgra[out + 3] = (sa / cnt) as u8;
+            art.bgra[out] = (sb / denom) as u8;
+            art.bgra[out + 1] = (sg / denom) as u8;
+            art.bgra[out + 2] = (sr / denom) as u8;
+            art.bgra[out + 3] = (sa / denom) as u8;
         }
     }
 }
@@ -269,16 +349,24 @@ mod tests {
 
     #[test]
     fn install_and_clear_theme_copies_to_app_data_without_keeping_original_path() {
-        let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        struct ComTestGuard(bool);
+        impl Drop for ComTestGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let _com = ComTestGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok());
         let src_dir = std::env::temp_dir().join("wdi_theme_src_test");
         let _ = fs::create_dir_all(&src_dir);
         let src_file = src_dir.join("external_wallpaper_pic.png");
 
         // Tạo ảnh PNG 4x4 tối giản hợp lệ bằng WIC.
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                .expect("WIC factory");
         {
+            let wic: IWICImagingFactory =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .expect("WIC factory");
             let file_w = to_wide_null(&src_file.to_string_lossy());
             let stream = unsafe { wic.CreateStream() }.expect("stream");
             unsafe { stream.InitializeFromFilename(PCWSTR(file_w.as_ptr()), 0x40000000) }
@@ -321,9 +409,34 @@ mod tests {
 
         remove_custom_theme_file(Some(&assets.file_name));
         assert!(load_custom_theme_assets(&assets.file_name).is_none());
+    }
 
-        if com_ok {
-            unsafe { CoUninitialize() };
-        }
+    #[test]
+    fn high_res_scale_and_sliding_blur_preserve_sharpness_at_zero() {
+        assert_eq!(
+            compute_scaled_dimensions(1920, 1080, THEME_BG_MAX_DIM_PX),
+            (1024, 576)
+        );
+        assert_eq!(
+            compute_scaled_dimensions(1920, 1080, THEME_PREVIEW_MAX_DIM_PX),
+            (320, 180)
+        );
+        let base = DecodedArtwork {
+            width: 5,
+            height: 5,
+            bgra: (0..25)
+                .flat_map(|i| {
+                    let v = if i == 12 { 255 } else { 20 };
+                    [v, v, v, 255]
+                })
+                .collect(),
+        };
+        let sharp = blur_theme_artwork(&base, 0);
+        assert_eq!(sharp.bgra[12 * 4], 255);
+        assert_eq!(sharp.bgra[0], 20);
+
+        let blurred = blur_theme_artwork(&base, 8);
+        assert!(blurred.bgra[12 * 4] < 255);
+        assert!(blurred.bgra[12 * 4] >= blurred.bgra[0]);
     }
 }

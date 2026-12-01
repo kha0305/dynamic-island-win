@@ -57,6 +57,19 @@ pub enum AntiAgentState {
 }
 
 impl AntiAgentState {
+    pub const ALL: [Self; 10] = [
+        Self::ReadingProject,
+        Self::Analyzing,
+        Self::Coding,
+        Self::Testing,
+        Self::Building,
+        Self::WaitingApproval,
+        Self::FixingError,
+        Self::Error,
+        Self::Canceled,
+        Self::Done,
+    ];
+
     pub fn as_key(self) -> &'static str {
         match self {
             Self::ReadingProject => "reading_project",
@@ -117,6 +130,8 @@ pub enum AntiSource {
 }
 
 impl AntiSource {
+    pub const PREVIEW_SOURCES: [Self; 3] = [Self::AgyCli, Self::AntiIde, Self::AntiApp];
+
     pub fn as_key(self) -> &'static str {
         match self {
             Self::AgyCli => "agy-cli",

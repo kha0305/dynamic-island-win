@@ -3,8 +3,9 @@ use std::time::Duration;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, PM_REMOVE, PeekMessageW, MSG, SPI_GETMOUSEWHEELROUTING, SM_CXSCREEN,
-    SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    DispatchMessageW, GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, SM_CXSCREEN,
+    SPI_GETMOUSEWHEELROUTING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    TranslateMessage,
 };
 
 struct ComStaGuard(bool);
@@ -170,10 +171,12 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
 
         let controller = Box::new(WindowController {
             hwnd,
+            settings_hwnd: None,
+            settings_dpi_scale: 1.0,
+            settings_state: DetachedSettingsState::default(),
             config,
             monitors,
             requested_mode: IslandMode::Slim,
-            settings_return_mode: IslandMode::Expanded,
             audio_devices_return_mode: IslandMode::Expanded,
             media_state: MediaDisplayState::default(),
             fullscreen_active: false,
@@ -182,7 +185,6 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             timeline_drag_ratio: None,
             dragging_volume: false,
             volume_drag_ratio: None,
-            dragging_theme_slider: None,
             drag_render_dirty: false,
             volume_hold_until: None,
             wheel_accum: WheelVolumeAccumulator::default(),
@@ -227,6 +229,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             update_rx: None,
             available_update: None,
             downloading_release: None,
+            update_status_text: None,
             active_notice: None,
             update_in_progress: false,
             anti_watcher: None,
@@ -237,14 +240,17 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             anti_spinner_phase: 0.0,
             notification_worker: None,
             known_notify_apps: Vec::new(),
+            scanning_apps: false,
             app_notif_queue: VecDeque::with_capacity(MAX_APP_NOTIF_QUEUE),
             app_notif_index: 0,
             app_notif_return_mode: IslandMode::Slim,
             shelf: ShelfState::default(),
+            shelf_count_worker: None,
             shelf_drop_rx: std::sync::mpsc::channel().1,
             drop_target_registered: false,
             shelf_auto_opened_by_drag: false,
             shelf_drag_candidate: None,
+            resources_released: false,
         });
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(controller) as isize);
@@ -383,54 +389,51 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert!((get_controller_mut(hwnd).unwrap().volume_snapshot.level - prev_lvl).abs() < 1e-4);
 
-        // 7. Khi đang ở Settings hoặc Expanded, bật hud_wheel_enabled lại nhưng không cho HUD nhảy đè.
+        // 7. Khi đang ở Expanded hoặc AudioDevices, bật hud_wheel_enabled lại nhưng không cho HUD nhảy đè.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.hud_wheel_enabled = true;
             ctrl.clear_hud_state_quiet();
-            ctrl.requested_mode = IslandMode::Settings;
+            ctrl.requested_mode = IslandMode::AudioDevices;
             ctrl.apply_target_and_render();
-            assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
+            assert_eq!(ctrl.current_effective_mode(), IslandMode::AudioDevices);
             ctrl.show_hud(HudContent::Volume {
                 level: 0.30,
                 muted: false,
                 show_device_name: false,
             });
-            assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
+            assert_eq!(ctrl.current_effective_mode(), IslandMode::AudioDevices);
             assert!(ctrl.active_hud.is_none());
         }
 
-        // 8. Trong Settings: bấm trượt từ một thẻ sang khoảng trống không làm đóng Settings nhầm,
-        //    và bấm Thiết bị phát -> Quay lại phải trở về đúng Settings.
-        let settings_pill = {
+        // 8. Trong AudioDevices: bấm trượt từ nút Quay lại sang khoảng trống không làm đóng nhầm,
+        //    và bấm Mở AudioDevices -> Quay lại phải trở về đúng chế độ nguồn.
+        let dev_pill = {
             let ctrl = get_controller_mut(hwnd).unwrap();
-            ctrl.animator = IslandAnimator::new(IslandMode::Settings);
+            ctrl.requested_mode = IslandMode::Expanded;
+            ctrl.execute_ui_action(UiAction::OpenAudioDevices);
+            ctrl.animator = IslandAnimator::new(IslandMode::AudioDevices);
             ctrl.animator.current_pill()
         };
-        let mut settings_hbs = Vec::with_capacity(14);
-        fill_interactive_hitboxes(settings_pill, IslandMode::Settings, &mut settings_hbs);
-        let tile_rect = settings_hbs
+        let mut dev_hbs = Vec::with_capacity(8);
+        fill_interactive_hitboxes(dev_pill, IslandMode::AudioDevices, &mut dev_hbs);
+        let back_rect = dev_hbs
             .iter()
-            .find(|hb| hb.action == UiAction::ToggleHudWheel)
+            .find(|hb| hb.action == UiAction::BackToMedia)
             .unwrap()
             .rect;
-        let gap_x = (tile_rect.right + 3.0).round() as i32;
-        let tile_mid_x = (tile_rect.left + tile_rect.width() * 0.5).round() as i32;
-        let tile_mid_y = (tile_rect.top + tile_rect.height() * 0.5).round() as i32;
+        let gap_x = (back_rect.left - 8.0).round() as i32;
+        let mid_x = (back_rect.left + back_rect.width() * 0.5).round() as i32;
+        let mid_y = (back_rect.top + back_rect.height() * 0.5).round() as i32;
         unsafe {
-            window_proc(hwnd, WM_LBUTTONDOWN, WPARAM(1), make_lparam_xy(tile_mid_x, tile_mid_y));
-            window_proc(hwnd, WM_LBUTTONUP, WPARAM(0), make_lparam_xy(gap_x, tile_mid_y));
-            window_proc(hwnd, WM_LBUTTONDOWN, WPARAM(1), make_lparam_xy(gap_x, tile_mid_y));
-            window_proc(hwnd, WM_LBUTTONUP, WPARAM(0), make_lparam_xy(gap_x, tile_mid_y));
+            window_proc(hwnd, WM_LBUTTONDOWN, WPARAM(1), make_lparam_xy(mid_x, mid_y));
+            window_proc(hwnd, WM_LBUTTONUP, WPARAM(0), make_lparam_xy(gap_x, mid_y));
         }
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
-            assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
-            assert!(ctrl.config.hud_wheel_enabled);
-            ctrl.execute_ui_action(UiAction::OpenAudioDevices);
             assert_eq!(ctrl.current_effective_mode(), IslandMode::AudioDevices);
             ctrl.execute_ui_action(UiAction::BackToMedia);
-            assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
+            assert_eq!(ctrl.current_effective_mode(), IslandMode::Expanded);
         }
 
         // 9. Khi đang Slim và di chuột vào vùng đệm ngoài viên thuốc thật -> không bung nhầm lên Compact.
@@ -604,17 +607,14 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.active_notice.is_none());
         }
 
-        // 13. Khi đã tắt Gọn mép 4s (và tắt Tự ẩn khi rảnh), tuyệt đối không tự co về Slim dù không có nhạc.
+        // 13. Khi đã tắt Thu gọn sau 4s (và tắt Tự ẩn khi rảnh), tuyệt đối không tự co về Slim dù không có nhạc.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.notch_collapse_after_4s = false;
             ctrl.config.auto_hide_when_idle = false;
             ctrl.media_state = MediaDisplayState::default();
             ctrl.requested_mode = IslandMode::Slim;
-            ctrl.execute_ui_action(UiAction::OpenSettings);
-            assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
             ctrl.sync_mode_after_collapse_policy_change();
-            ctrl.execute_ui_action(UiAction::BackToMedia);
             assert_eq!(ctrl.requested_mode, IslandMode::Compact);
 
             ctrl.mouse_tracked = true;
@@ -657,7 +657,14 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             }
 
             let pill = get_controller_mut(hwnd).unwrap().animator.current_pill();
-            let s_rect = shelf_pill_rect(pill, IslandMode::Compact, true, 2).unwrap();
+            let s_rect = shelf_pill_rect_with_position(
+                pill,
+                IslandMode::Compact,
+                true,
+                2,
+                ShelfPosition::Right,
+            )
+            .unwrap();
             let mut shelf_hbs = Vec::new();
             fill_shelf_hitboxes(s_rect, true, 2, 0, 0, &mut shelf_hbs);
             assert!(
@@ -758,7 +765,14 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.shelf.open = true;
             }
-            let s_open = shelf_pill_rect(compact_pill, IslandMode::Compact, true, 1).unwrap();
+            let s_open = shelf_pill_rect_with_position(
+                compact_pill,
+                IslandMode::Compact,
+                true,
+                1,
+                ShelfPosition::Right,
+            )
+            .unwrap();
             let mut open_hbs = Vec::new();
             fill_shelf_hitboxes(s_open, true, 1, 0, 0, &mut open_hbs);
             let drag_row = open_hbs
@@ -800,8 +814,8 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.requested_mode = IslandMode::Compact;
-                ctrl.execute_ui_action(UiAction::OpenSettings);
-                ctrl.animator = IslandAnimator::new(IslandMode::Settings);
+                ctrl.execute_ui_action(UiAction::OpenAudioDevices);
+                ctrl.animator = IslandAnimator::new(IslandMode::AudioDevices);
             }
             let st_pill = get_controller_mut(hwnd).unwrap().animator.current_pill();
             let st_hdr_x = (st_pill.left + 90.0).round() as i32;
@@ -813,10 +827,10 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_eq!(
                 get_controller_mut(hwnd).unwrap().current_effective_mode(),
                 IslandMode::Compact,
-                "Bam thanh tieu de Cai dat phai quay lai nhanh"
+                "Bam thanh tieu de AudioDevices phai quay lai nhanh"
             );
 
-            // 17. Chặn mở khay khi đang ẩn; tự thoát Settings nhận thả tệp; bật/tắt Gọn mép vẫn kéo thả mượt; và hẹn thu gọn sau drag-out.
+            // 17. Chặn mở khay khi đang ẩn; tự thoát AudioDevices nhận thả tệp; bật/tắt Thu gọn sau 4s vẫn kéo thả mượt; và hẹn thu gọn sau drag-out.
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.config.visible = false;
@@ -831,9 +845,9 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 assert!(!ctrl.shelf.open, "Khong duoc tu mo Khay tep khi dao dang an");
                 ctrl.config.visible = true;
-                ctrl.execute_ui_action(UiAction::OpenSettings);
-                ctrl.animator = IslandAnimator::new(IslandMode::Settings);
-                assert_eq!(ctrl.current_effective_mode(), IslandMode::Settings);
+                ctrl.execute_ui_action(UiAction::OpenAudioDevices);
+                ctrl.animator = IslandAnimator::new(IslandMode::AudioDevices);
+                assert_eq!(ctrl.current_effective_mode(), IslandMode::AudioDevices);
             }
             let f3 = tmp_dir.join("extra_in_settings.txt");
             let _ = std::fs::write(&f3, b"123");
@@ -845,7 +859,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 assert_eq!(
                     ctrl.current_effective_mode(),
                     IslandMode::Compact,
-                    "Keo tep qua dao khi dang mo Settings phai tu quay ve Compact de tha ngay"
+                    "Keo tep qua dao khi dang mo AudioDevices phai tu quay ve Compact de tha ngay"
                 );
                 assert!(ctrl.shelf.open);
                 let before_count = ctrl.shelf.items.len();
@@ -857,8 +871,22 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 ctrl.shelf.open = false;
                 ctrl.execute_ui_action(UiAction::ToggleNotchCollapse);
                 let slim_pill = IslandAnimator::new(IslandMode::Slim).current_pill();
-                let slim_dock = shelf_pill_rect(slim_pill, IslandMode::Slim, false, 1).unwrap();
-                let slim_open = shelf_pill_rect(slim_pill, IslandMode::Slim, true, 1).unwrap();
+                let slim_dock = shelf_pill_rect_with_position(
+                    slim_pill,
+                    IslandMode::Slim,
+                    false,
+                    1,
+                    ShelfPosition::Right,
+                )
+                .unwrap();
+                let slim_open = shelf_pill_rect_with_position(
+                    slim_pill,
+                    IslandMode::Slim,
+                    true,
+                    1,
+                    ShelfPosition::Right,
+                )
+                .unwrap();
                 assert!((slim_dock.top - slim_open.top).abs() < 0.01);
 
                 ctrl.requested_mode = IslandMode::Compact;
@@ -1113,57 +1141,187 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_ne!(ctrl.current_effective_mode(), IslandMode::AppNotification);
         }
 
-        // 21. Cài đặt theme mở rộng: 2 công tắc + 2 thanh trượt độ mờ / lớp phủ tối.
+        // 21. Cửa sổ Cài đặt độc lập: mở mặc định vừa đủ (không maximize), chuyển tab Theme + Preview đa dạng, kéo thanh trượt, đặt lại cắt ảnh & tab Cập nhật.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
-            ctrl.requested_mode = IslandMode::Settings;
-            ctrl.apply_target_and_render();
-            ctrl.animator = IslandAnimator::new(IslandMode::Settings);
+            ctrl.open_settings_window();
+            assert!(ctrl.is_settings_window_open());
+            assert!(!ctrl.settings_state.maximized);
+            assert!(ctrl.settings_state.width_dip >= 640.0);
+            assert!(ctrl.settings_state.height_dip >= 460.0);
+            assert!(ctrl.renderer.has_settings_host());
+            let s_hwnd = ctrl.settings_hwnd.expect("settings hwnd");
+
+            ctrl.execute_settings_action(UiAction::SelectSettingsTab(crate::state::SettingsTab::Update));
+            assert_eq!(ctrl.settings_state.tab, crate::state::SettingsTab::Update);
+            ctrl.execute_settings_action(UiAction::SelectSettingsTab(crate::state::SettingsTab::Theme));
+            ctrl.execute_settings_action(UiAction::SelectThemePreview(
+                crate::state::ThemePreviewMode::Expanded,
+            ));
+            assert_eq!(
+                ctrl.settings_state.theme_preview,
+                crate::state::ThemePreviewMode::Expanded
+            );
             assert!(ctrl.config.theme_bg_enabled);
             assert!(ctrl.config.theme_accent_enabled);
-            ctrl.execute_ui_action(UiAction::ToggleThemeBg);
+            ctrl.execute_settings_action(UiAction::ToggleThemeBg);
             assert!(!ctrl.config.theme_bg_enabled);
-            ctrl.execute_ui_action(UiAction::ToggleThemeAccent);
+            ctrl.execute_settings_action(UiAction::ToggleThemeAccent);
             assert!(!ctrl.config.theme_accent_enabled);
 
             let blur_track = ctrl
-                .theme_slider_track_rect(ThemeSliderDrag::Blur)
+                .settings_slider_track_rect(ThemeSliderDrag::Blur)
                 .expect("blur track");
             let dark_track = ctrl
-                .theme_slider_track_rect(ThemeSliderDrag::DarkOverlay)
+                .settings_slider_track_rect(ThemeSliderDrag::DarkOverlay)
                 .expect("dark overlay track");
-            let blur_x = ((blur_track.left + blur_track.width() * 0.5).round()) as i32;
-            let blur_y = ((blur_track.top + blur_track.height() * 0.5).round()) as i32;
-            let dark_x = ((dark_track.left + dark_track.width() * 0.8).round()) as i32;
-            let dark_y = ((dark_track.top + dark_track.height() * 0.5).round()) as i32;
+            let dpi = ctrl.settings_dpi_scale;
+            let blur_x = ((blur_track.left + blur_track.width() * 0.5) * dpi).round() as i32;
+            // Bấm lệch lên phía trên đường rãnh 5 DIP (vẫn nằm trong chiều cao thẻ) vẫn phải kéo được thanh trượt.
+            let blur_y = ((blur_track.top - 5.0) * dpi).round() as i32;
+            let dark_x = ((dark_track.left + dark_track.width() * 0.8) * dpi).round() as i32;
+            let dark_y = ((dark_track.top - 5.0) * dpi).round() as i32;
 
             assert_eq!(
-                ctrl.handle_left_button_down(make_lparam_xy(blur_x, blur_y)),
+                ctrl.handle_settings_lbutton_down(make_lparam_xy(blur_x, blur_y)),
                 CaptureChange::Acquire
             );
-            assert_eq!(ctrl.dragging_theme_slider, Some(ThemeSliderDrag::Blur));
-            let _ = ctrl.handle_mouse_move(make_lparam_xy(blur_track.right.round() as i32, blur_y));
-            let _ = ctrl.handle_left_button_up(make_lparam_xy(blur_track.right.round() as i32, blur_y));
-            assert_eq!(ctrl.dragging_theme_slider, None);
+            assert_eq!(ctrl.settings_state.dragging_slider, Some(UiAction::SeekThemeBlur));
+            ctrl.handle_settings_mouse_move(
+                s_hwnd,
+                make_lparam_xy((blur_track.right * dpi).round() as i32, blur_y),
+            );
+            let _ = ctrl.handle_settings_lbutton_up(make_lparam_xy(
+                (blur_track.right * dpi).round() as i32,
+                blur_y,
+            ));
+            assert_eq!(ctrl.settings_state.dragging_slider, None);
             assert_eq!(ctrl.config.theme_blur_px, 28);
 
             assert_eq!(
-                ctrl.handle_left_button_down(make_lparam_xy(dark_x, dark_y)),
+                ctrl.handle_settings_lbutton_down(make_lparam_xy(dark_x, dark_y)),
                 CaptureChange::Acquire
             );
             assert_eq!(
-                ctrl.dragging_theme_slider,
-                Some(ThemeSliderDrag::DarkOverlay)
+                ctrl.settings_state.dragging_slider,
+                Some(UiAction::SeekThemeDarkOverlay)
             );
-            let _ = ctrl.handle_left_button_up(make_lparam_xy(dark_track.left.round() as i32, dark_y));
-            assert_eq!(ctrl.dragging_theme_slider, None);
+            let _ = ctrl.handle_settings_lbutton_up(make_lparam_xy(
+                (dark_track.left * dpi).round() as i32,
+                dark_y,
+            ));
+            assert_eq!(ctrl.settings_state.dragging_slider, None);
             assert_eq!(ctrl.config.theme_dark_overlay_pct, 0);
+
+            ctrl.config.theme_focus_x = 18;
+            ctrl.config.theme_focus_y = 82;
+            ctrl.config.theme_zoom_pct = 190;
+            ctrl.execute_settings_action(UiAction::ResetThemeCrop);
+            assert_eq!(ctrl.config.theme_focus_x, 50);
+            assert_eq!(ctrl.config.theme_focus_y, 50);
+            assert_eq!(ctrl.config.theme_zoom_pct, 100);
+
+            ctrl.handle_right_click();
+            assert!(!ctrl.is_settings_window_open());
+            assert!(!ctrl.renderer.has_settings_host());
+        }
+
+        // 23. Kiểm thử các tùy chọn Khay tệp (tự ẩn khi trống, vị trí Trái/Phải, nhấp đúp mở, tự đóng/dọn sau drag-out).
+        {
+            let ctrl = get_controller_mut(hwnd).unwrap();
+            ctrl.config.visible = true;
+            ctrl.requested_mode = IslandMode::Compact;
+            ctrl.animator = IslandAnimator::new(IslandMode::Compact);
+            ctrl.shelf.items.clear();
+            ctrl.shelf.open = false;
+            ctrl.shelf.drag_hover = false;
+
+            ctrl.execute_ui_action(UiAction::ToggleShelfAutoHideEmpty);
+            assert!(ctrl.config.shelf_auto_hide_empty);
+            let compact = ctrl.animator.current_pill();
+            assert!(ctrl.active_shelf_rect(compact).is_none());
+
+            ctrl.handle_shelf_drag_hover(true);
+            assert!(ctrl.shelf.open);
+            assert!(ctrl.active_shelf_rect(compact).is_some());
+            ctrl.handle_shelf_drag_leave_timer();
+            assert!(ctrl.active_shelf_rect(compact).is_none());
+
+            let tmp_dir = std::env::temp_dir().join(format!("wdi_win_shelf_opts_{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let test_file = tmp_dir.join("sample_note.txt");
+            let _ = std::fs::write(&test_file, b"hello shelf");
+            ctrl.handle_shelf_drop_paths(vec![test_file.clone()]);
+            assert_eq!(ctrl.shelf.items.len(), 1);
+            assert!(ctrl.active_shelf_rect(compact).is_some());
+
+            ctrl.execute_ui_action(UiAction::ToggleShelfPosition);
+            assert_eq!(ctrl.config.shelf_position, ShelfPosition::Left);
+            let left_sr = ctrl.active_shelf_rect(compact).expect("left shelf");
+            assert!(left_sr.left + left_sr.width <= compact.left);
+            ctrl.shelf.drag_hover = true;
+            let bridge = ctrl.active_drag_bridge_rect(compact).expect("left bridge");
+            assert!(bridge.left <= left_sr.left + left_sr.width);
+            assert!(bridge.left + bridge.width >= compact.left);
+            ctrl.shelf.drag_hover = false;
+
+            let mut s_hbs = Vec::new();
+            fill_shelf_hitboxes(left_sr, true, 1, 0, 0, &mut s_hbs);
+            let row_rect = s_hbs
+                .iter()
+                .find(|hb| matches!(hb.action, UiAction::ShelfDragItem(0)))
+                .unwrap()
+                .rect;
+            let dbl_x = (row_rect.left + row_rect.width() * 0.5).round() as i32;
+            let dbl_y = (row_rect.top + row_rect.height() * 0.5).round() as i32;
+            assert_eq!(
+                ctrl.handle_left_double_click(make_lparam_xy(dbl_x, dbl_y)),
+                Some(test_file.clone())
+            );
+            ctrl.execute_ui_action(UiAction::ToggleShelfDoubleClickOpen);
+            assert_eq!(
+                ctrl.handle_left_double_click(make_lparam_xy(dbl_x, dbl_y)),
+                None
+            );
+
+            ctrl.execute_ui_action(UiAction::ToggleShelfAutoClearAfterDrag);
+            ctrl.execute_ui_action(UiAction::ToggleShelfAutoCloseAfterDrag);
+            ctrl.finish_shelf_drag_out_outcome_with_presence(
+                std::slice::from_ref(&test_file),
+                true,
+                false,
+            );
+            assert!(ctrl.shelf.items.is_empty());
+            assert!(!ctrl.shelf.open);
+            assert!(test_file.exists());
+
+            ctrl.execute_ui_action(UiAction::ToggleShelfEnabled);
+            assert!(!ctrl.config.shelf_enabled);
+            ctrl.handle_shelf_drag_hover(true);
+            assert!(!ctrl.shelf.open);
+
+            let _ = std::fs::remove_file(&test_file);
+            let _ = std::fs::remove_dir(&tmp_dir);
+        }
+
+        // 24. Thoát ứng dụng từ cửa sổ Cài đặt không giải phóng WindowController khi vẫn đang giữ `&mut`.
+        {
+            let ctrl = get_controller_mut(hwnd).unwrap();
+            ctrl.open_settings_window();
+            assert!(ctrl.is_settings_window_open());
+            ctrl.execute_settings_action(UiAction::ExitApp);
+            assert!(ctrl.resources_released);
+            assert!(!ctrl.is_settings_window_open());
+            assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
         }
 
         unsafe {
-            let _ = DestroyWindow(hwnd);
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            assert!(!IsWindow(Some(hwnd)).as_bool());
             let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance));
         }
     })

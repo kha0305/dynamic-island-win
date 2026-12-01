@@ -12,7 +12,6 @@ pub fn target_top_for_mode(mode: IslandMode) -> f32 {
         IslandMode::Expanded
         | IslandMode::AntiExpanded
         | IslandMode::AppNotification
-        | IslandMode::Settings
         | IslandMode::AudioDevices
         | IslandMode::Notice => TOP_MARGIN_DIP,
     }
@@ -30,7 +29,6 @@ pub fn target_dimensions_for_mode(mode: IslandMode) -> (f32, f32, f32, f32) {
         IslandMode::Expanded => (424.0, 160.0, 28.0, 1.0),
         IslandMode::AntiExpanded => (424.0, 154.0, 28.0, 1.0),
         IslandMode::AppNotification => (424.0, 108.0, 26.0, 1.0),
-        IslandMode::Settings => (424.0, 650.0, 26.0, 1.0),
         IslandMode::AudioDevices => (
             424.0,
             audio_devices_height_for_count(MAX_AUDIO_DEVICES_VISIBLE),
