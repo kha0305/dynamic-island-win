@@ -1013,6 +1013,23 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             ctrl.execute_ui_action(UiAction::DismissAnti);
             assert!(ctrl.anti_display_snapshot().is_none());
             assert_ne!(ctrl.current_effective_mode(), IslandMode::AntiExpanded);
+
+            ctrl.dismissed_anti_keys.clear();
+            let now = now_unix_ms();
+            ctrl.anti_slots = vec![AntiProgressSnapshot {
+                source: crate::anti::AntiSource::AgyCli,
+                conversation_id: String::from("conv-stale-running"),
+                state: AntiAgentState::Analyzing,
+                detail: String::new(),
+                recent_steps: vec![String::from("Đang phân tích")],
+                had_error: false,
+                updated_unix_ms: now.saturating_sub(1_000),
+            }];
+            assert!(ctrl.next_anti_expire_delay_ms(now).is_some());
+            ctrl.anti_slots[0].updated_unix_ms = now.saturating_sub(400_000);
+            ctrl.handle_anti_expire_timer();
+            assert!(ctrl.anti_slots.is_empty());
+            assert!(ctrl.anti_display_snapshot().is_none());
         }
 
         // 19. Mở 2 Anti đồng thời: chính ở giữa, phụ bên trái; bấm viên trái mở AntiExpanded đúng phiên phụ & xuyên chuột khoảng trống.

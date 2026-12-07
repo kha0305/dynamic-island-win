@@ -822,6 +822,22 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
 
 ---
 
+### Mục #054 — Sửa lỗi kẹt trạng thái `agy CLI` khi đường dẫn Hook Anti lệch/mất (`Lỗi #036`) & phát hành hotfix `v0.4.1`
+- **Thời gian thực hiện:** 2026-12-07T07:24:00+07:00
+- **Phạm vi thay đổi:**
+  - [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock) & [TASK_MEMORY.md](TASK_MEMORY.md): Nâng phiên bản lên `0.4.1`.
+  - [src/json_mini.rs](src/json_mini.rs): Bổ sung `extract_all_string_fields` thu thập toàn bộ giá trị chuỗi theo khóa ở mọi độ sâu JSON.
+  - [src/anti.rs](src/anti.rs): Tách `stale_limit_ms()` trên `AntiProgressSnapshot`, xác thực tồn tại `.exe` trong `are_anti_hooks_installed_in_json` / `are_anti_hooks_installed`, bổ sung `anti_hooks_need_exe_sync_in_json` + `sync_anti_hooks_path_if_needed()` và unit test kiểm chứng đường dẫn hook thiếu/lệch.
+  - [src/window/mod.rs](src/window/mod.rs), [src/window/workers.rs](src/window/workers.rs) & [src/window/tests.rs](src/window/tests.rs): Đồng bộ `hooks.json` theo `current_exe()` khi khởi động (`!cfg!(test)`), mở rộng `next_anti_expire_delay_ms()` / `reschedule_next_anti_expire()` đặt `TIMER_ANTI_EXPIRE_ID` cho cả slot `is_running()` theo `stale_limit_ms()` và bổ sung kiểm thử dọn slot đang chạy quá hạn.
+  - [SO_TAY_KIEM_TRA_BUG.md](SO_TAY_KIEM_TRA_BUG.md): Ghi nhận `Lỗi #036`.
+- **Kiểm chứng thực tế:**
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **63/63** (`win-dynamic-island`, `0.55s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt.
+  - `cargo build --release --locked`: `win-dynamic-island.exe` (`1,411,072 bytes`), `win-dynamic-island-setup.exe` (`1,897,984 bytes`).
+  - Cài đặt thực tế trên máy qua `win-dynamic-island-setup.exe --quiet`: `SETUP_EXIT=0`, `HASH_MATCH=True`, tiến trình `PID 7124` chạy ổn định; dọn sạch `target/` sau khi hoàn tất.
+
+---
+
 ## Chốt bàn giao cuối phiên (Session Handoff)
-- **Trạng thái hiện tại:** Đã hoàn tất, kiểm chứng toàn diện và phát hành phiên bản **`v0.4.0`** lên Git (`main` + tag `v0.4.0` kích hoạt GitHub Actions Release); đóng gói sẵn tại `dist\` (`win-dynamic-island.exe` `1,406,976 bytes`, `WinDynamicIsland-Setup.exe` `1,893,888 bytes`, `WinDynamicIsland-win64.zip` `702,045 bytes`).
-- **Việc tiếp theo:** Theo dõi trạng thái GitHub Release `v0.4.0` hoặc tiếp tục các tính năng `v0.4.1+` khi người dùng yêu cầu.
+- **Trạng thái hiện tại:** Đã hoàn tất, kiểm chứng toàn diện và phát hành hotfix **`v0.4.1`** lên Git (`main` + tag `v0.4.1` kích hoạt GitHub Actions Release); đã cài đặt bản `v0.4.1` lên máy và dọn sạch `target/` giữ thư mục dự án gọn nhẹ.
+- **Việc tiếp theo:** Theo dõi trạng thái GitHub Release `v0.4.1` hoặc tiếp tục các tính năng `v0.4.2+` khi người dùng yêu cầu.

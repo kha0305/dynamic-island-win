@@ -26,8 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::PCWSTR;
 
 use crate::json_mini::{
-    escape_json_string, extract_json_bool_field_top_level, extract_json_object_section,
-    extract_json_string_field_top_level, extract_json_u64_field_top_level,
+    escape_json_string, extract_all_string_fields, extract_json_bool_field_top_level,
+    extract_json_object_section, extract_json_string_field_top_level,
+    extract_json_u64_field_top_level,
 };
 use crate::tray::to_wide_null;
 
@@ -180,11 +181,16 @@ impl AntiProgressSnapshot {
         }
     }
 
-    pub fn is_stale(&self, now_ms: u64) -> bool {
+    pub fn stale_limit_ms(&self) -> u64 {
         if self.state == AntiAgentState::WaitingApproval {
-            return now_ms.saturating_sub(self.updated_unix_ms) > STALE_RUNNING_MS * 3;
+            STALE_RUNNING_MS * 3
+        } else {
+            STALE_RUNNING_MS
         }
-        self.state.is_running() && now_ms.saturating_sub(self.updated_unix_ms) > STALE_RUNNING_MS
+    }
+
+    pub fn is_stale(&self, now_ms: u64) -> bool {
+        self.state.is_running() && now_ms.saturating_sub(self.updated_unix_ms) > self.stale_limit_ms()
     }
 
     pub fn to_json(&self) -> String {
@@ -1163,6 +1169,50 @@ pub fn global_hooks_json_path() -> Option<PathBuf> {
     Some(PathBuf::from(profile).join(".gemini").join("config").join("hooks.json"))
 }
 
+fn parse_hook_command_exe(cmd: &str) -> Option<PathBuf> {
+    let trimmed = cmd.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let exe = rest[..end].trim();
+        return (!exe.is_empty()).then(|| PathBuf::from(exe));
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn anti_hook_command_exes(raw: &str) -> Option<Vec<PathBuf>> {
+    let section = extract_json_object_section(raw, ANTI_HOOK_KEY)?;
+    let exes = extract_all_string_fields(section, "command")
+        .into_iter()
+        .filter_map(|cmd| parse_hook_command_exe(&cmd))
+        .collect();
+    Some(exes)
+}
+
+pub fn are_anti_hooks_installed_in_json(raw: &str) -> bool {
+    let Some(exes) = anti_hook_command_exes(raw) else {
+        return false;
+    };
+    !exes.is_empty() && exes.iter().all(|p| p.is_file())
+}
+
+pub fn anti_hooks_need_exe_sync_in_json(raw: &str, current_exe: &Path) -> bool {
+    let Some(exes) = anti_hook_command_exes(raw) else {
+        return false;
+    };
+    if exes.is_empty() {
+        return true;
+    }
+    let expected = current_exe.to_string_lossy().replace('/', "\\");
+    exes.iter().any(|p| {
+        let actual = p.to_string_lossy().replace('/', "\\");
+        !actual.eq_ignore_ascii_case(&expected) || !p.is_file()
+    })
+}
+
 pub fn are_anti_hooks_installed() -> bool {
     let Some(path) = global_hooks_json_path() else {
         return false;
@@ -1170,7 +1220,23 @@ pub fn are_anti_hooks_installed() -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
     };
-    text.contains(&format!("\"{ANTI_HOOK_KEY}\""))
+    are_anti_hooks_installed_in_json(&text)
+}
+
+pub fn sync_anti_hooks_path_if_needed() -> bool {
+    let Some(path) = global_hooks_json_path() else {
+        return false;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if !anti_hooks_need_exe_sync_in_json(&text, &exe) {
+        return false;
+    }
+    install_anti_hooks().is_ok()
 }
 
 fn build_hook_entry_json(exe_path: &Path) -> String {
@@ -1831,6 +1897,19 @@ mod tests {
         let removed = remove_anti_hook_from_json(&merged).expect("remove hooks");
         assert!(removed.contains("\"my-custom-lint\""));
         assert!(!removed.contains("\"win-dynamic-island-status\""));
+        assert!(!anti_hooks_need_exe_sync_in_json(&removed, exe));
+
+        let missing_exe = Path::new(r"C:\__nonexistent_wdi_dir__\win-dynamic-island.exe");
+        let stale_hooks = merge_anti_hook_into_json(Some(existing), missing_exe).expect("merge stale");
+        assert!(!are_anti_hooks_installed_in_json(&stale_hooks));
+        assert!(anti_hooks_need_exe_sync_in_json(&stale_hooks, exe));
+
+        if let Ok(cur_exe) = std::env::current_exe() {
+            let valid_hooks = merge_anti_hook_into_json(Some(existing), &cur_exe).expect("merge current");
+            assert!(are_anti_hooks_installed_in_json(&valid_hooks));
+            assert!(!anti_hooks_need_exe_sync_in_json(&valid_hooks, &cur_exe));
+            assert!(anti_hooks_need_exe_sync_in_json(&valid_hooks, missing_exe));
+        }
     }
 
     #[test]

@@ -46,6 +46,37 @@ pub fn extract_json_u64_field_top_level(obj: &str, target_key: &str) -> Option<u
     raw.parse::<u64>().ok()
 }
 
+pub fn extract_all_string_fields(json: &str, target_key: &str) -> Vec<String> {
+    let bytes = json.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0_usize;
+
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some((key_str, after_key)) = parse_json_string(json, i) else {
+            break;
+        };
+        let colon_idx = skip_ws(bytes, after_key);
+        if colon_idx < bytes.len() && bytes[colon_idx] == b':' {
+            let val_idx = skip_ws(bytes, colon_idx + 1);
+            if bytes.get(val_idx) == Some(&b'"')
+                && let Some((val, after_val)) = parse_json_string(json, val_idx)
+            {
+                if key_str == target_key {
+                    out.push(val);
+                }
+                i = after_val;
+                continue;
+            }
+        }
+        i = after_key;
+    }
+    out
+}
+
 pub fn extract_json_object_section<'a>(json: &'a str, target_key: &str) -> Option<&'a str> {
     extract_json_bracket_section(json, target_key, b'{', b'}')
 }

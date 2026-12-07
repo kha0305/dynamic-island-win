@@ -45,7 +45,7 @@ use windows::core::PCWSTR;
 
 use crate::anti::{
     AntiAgentState, AntiProgressSnapshot, AntiWatcher, WM_APP_ANTI_UPDATE, are_anti_hooks_installed,
-    install_anti_hooks, now_unix_ms, uninstall_anti_hooks,
+    install_anti_hooks, now_unix_ms, sync_anti_hooks_path_if_needed, uninstall_anti_hooks,
 };
 use crate::config::{load_config, save_config, set_autostart_enabled};
 use crate::hud::{
@@ -427,6 +427,9 @@ impl IslandWindow {
         let anti_watcher = AntiWatcher::start(hwnd);
         let notification_worker = NotificationWorker::start(hwnd);
         let fg_hook = ForegroundHookGuard::install(hwnd);
+        if !cfg!(test) {
+            let _ = sync_anti_hooks_path_if_needed();
+        }
         let anti_hooks_installed = are_anti_hooks_installed();
         let mut shelf = load_shelf_state();
         if config.shelf_clear_on_exit {

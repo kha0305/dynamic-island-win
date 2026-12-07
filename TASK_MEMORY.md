@@ -27,21 +27,18 @@
 | Thành phần | Đường dẫn | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- |
 | Luật riêng dự án | `GEMINI.md` | HOÀN TẤT | Kế thừa `global_rules.md` + ràng buộc Win32/Rust |
-| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi `Mục #001–#053` đến bản phát hành `v0.4.0` |
-| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã ghi `Lỗi #001–#035` và đối chiếu trước khi giao (`63/63` + `1/1`) |
+| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi `Mục #001–#054` đến bản phát hành hotfix `v0.4.1` |
+| Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã ghi `Lỗi #001–#036` và đối chiếu trước khi giao (`63/63` + `1/1`) |
 | Đặc tả tính năng | `specs/detached-settings-window/spec.md`, `specs/file-shelf-settings/spec.md` | ĐÃ PHÁT HÀNH | Đặc tả cửa sổ Cài đặt độc lập & Tab Khay tệp + Đếm thư mục (`v0.4.0`) |
 | Kế hoạch & Công việc | `specs/detached-settings-window/{plan,tasks}.md`, `specs/file-shelf-settings/plan.md` | HOÀN TẤT `v0.4.0` | Đã hoàn tất triển khai, sửa bug toàn diện và phát hành `v0.4.0` |
-| Mã nguồn & Bản dựng | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs`, `dist/` | ĐÃ PHÁT HÀNH `v0.4.0` | `clippy --locked` (`0` cảnh báo), `63/63` + `1/1` tests đạt; `dist/win-dynamic-island.exe` `1,406,976 bytes`, `dist/WinDynamicIsland-Setup.exe` `1,893,888 bytes`, `dist/WinDynamicIsland-win64.zip` `702,045 bytes` |
+| Mã nguồn & Bản dựng | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs` | ĐÃ PHÁT HÀNH `v0.4.1` | `clippy --locked` (`0` cảnh báo), `63/63` + `1/1` tests đạt; đã cài bản `v0.4.1` và dọn sạch `target/`/`dist/` để giữ gọn nhẹ |
 
 ---
 
 ## 4. Trạng thái hiện tại & Việc cần làm tiếp theo
-1. **Những gì đã hoàn tất ở bản phát hành `v0.4.0` (`Mục #044–#053`):**
-   - Tách cửa sổ Cài đặt Liquid Glass độc lập (`SW_SHOWNORMAL`, `1040 x 680` DIP, `Esc`/`X`/chuột phải bật-tắt nhanh) với **7 tab**: `Hiển thị`, `HUD & Âm thanh`, `Thông báo`, `Khay tệp`, `Theme ảnh`, `Anti & Hệ thống`, `Cập nhật`.
-   - **Icon app, Thông báo & Anti:** Icon thật ở tiêu đề Cài đặt; nạp icon + tên thật từ `IShellItem` (`SIGDN_NORMALDISPLAY`); nút `Quét app trên máy` (`160` app); khu xem trước đủ 10 trạng thái Anti cho 3 nguồn (`agy CLI`, `Anti IDE`, `Anti App`).
-   - **Theme ảnh nâng cao:** Nạp `1024px`, làm mờ `O(w * h)`, cắt/thu phóng `25%..=250%`, phủ kín góc bo tròn, đồng bộ nền & màu nhấn cửa sổ Cài đặt, vùng kéo thanh trượt toàn chiều cao hàng + lăn chuột chỉnh tinh.
-   - **Tối ưu hiệu năng (`Mục #051`):** `text_cache` `128` LRU, chia sẻ GPU bitmap khi `theme_blur_px == 0` + `preview <= 320px`, bỏ tính lặp hitbox thanh trượt, trì hoãn trích xuất icon hàng loạt lúc khởi động, cache `ID2D1RoundedRectangleGeometry`.
-   - **Khay tệp nâng cao (`Mục #052`):** Đếm đệ quy số tệp + tổng dung lượng thư mục trên luồng nền (`"Đang đếm..."` -> `"{N} tệp · {dung lượng}"`, ngưỡng `10.000+`, bỏ qua symlink/reparse point) với khung nới rộng `336 x 36 DIP/hàng` và tab `Khay tệp` 8 tùy chọn (`Bật`, `Tự ẩn khi trống`, `Bên phải / Bên trái` tự dời Anti phụ đối diện, `Đồng bộ nền Theme`, `Nhấp đúp mở tệp`, `Tự đóng sau khi kéo ra`, `Tự dọn mục đã kéo ra`, `Dọn khay khi thoát app`).
-   - **Rà soát bug & An toàn thoát (`Mục #053`):** Sửa triệt để lỗi COM test `Lỗi #034` và nguy cơ Use-After-Free khi thoát từ Cài đặt/Tray `Lỗi #035` (hoãn `DestroyWindow` sang `WM_CLOSE` ngoài borrow `&mut WindowController`).
+1. **Những gì đã hoàn tất ở bản phát hành `v0.4.1` (`Mục #054`, kế thừa `v0.4.0`):**
+   - Sửa `Lỗi #036`: xác thực tồn tại `.exe` trong `are_anti_hooks_installed()`, tự đồng bộ đường dẫn `.exe` trong `~/.gemini/config/hooks.json` khi khởi động nếu lệch/mất, và lên lịch `TIMER_ANTI_EXPIRE_ID` theo `stale_limit_ms()` cho cả slot Anti `is_running()`.
+   - Đã cài đặt bản `v0.4.1` lên máy (`AppData\Local\Programs\WinDynamicIsland`) và dọn sạch `target/`/`dist/` giữ thư mục dự án gọn nhẹ.
+   - Đã hoàn tất trước đó từ `v0.4.0` (`Mục #044–#053`): Cửa sổ Cài đặt Liquid Glass 7 tab, Theme ảnh `1024px` + cắt/zoom `25%..=250%`, Thông báo đa kênh + quét `160` app, xem trước 10 trạng thái Anti, Khay tệp `336 DIP` đếm đệ quy thư mục + 8 tùy chọn và sửa Use-After-Free khi thoát (`Lỗi #035`).
 2. **Trạng thái Git & Release:**
-   - Đã commit, push nhánh `main` và đẩy tag `v0.4.0` lên GitHub để CI `.github/workflows/release.yml` tự build và phát hành bản chính thức.
+   - Đã commit, push nhánh `main` và đẩy tag `v0.4.1` lên GitHub để CI `.github/workflows/release.yml` tự build và phát hành bản hotfix chính thức.

@@ -694,23 +694,27 @@ impl WindowController {
         let _ = unsafe { KillTimer(Some(self.hwnd), TIMER_ANTI_EXPIRE_ID) };
     }
 
-    pub(super) fn reschedule_next_anti_expire(&self) {
-        let now = now_unix_ms();
-        let next_wait = self
-            .visible_anti_slots()
+    pub(super) fn next_anti_expire_delay_ms(&self, now: u64) -> Option<u32> {
+        self.visible_anti_slots()
             .into_iter()
-            .filter(|s| !s.state.is_running())
             .map(|s| {
-                let limit = if s.state == AntiAgentState::Error {
-                    ANTI_ERROR_DISPLAY_MS as u64
+                let limit = if !s.state.is_running() {
+                    if s.state == AntiAgentState::Error {
+                        ANTI_ERROR_DISPLAY_MS as u64
+                    } else {
+                        ANTI_TERMINAL_DISPLAY_MS as u64
+                    }
                 } else {
-                    ANTI_TERMINAL_DISPLAY_MS as u64
+                    s.stale_limit_ms()
                 };
                 let elapsed = now.saturating_sub(s.updated_unix_ms);
-                limit.saturating_sub(elapsed).max(80) as u32
+                limit.saturating_sub(elapsed).clamp(80, u32::MAX as u64) as u32
             })
-            .min();
-        if let Some(delay) = next_wait {
+            .min()
+    }
+
+    pub(super) fn reschedule_next_anti_expire(&self) {
+        if let Some(delay) = self.next_anti_expire_delay_ms(now_unix_ms()) {
             self.schedule_anti_expire_ms(delay);
         } else {
             self.cancel_anti_expire();
