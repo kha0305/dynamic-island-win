@@ -2,7 +2,9 @@
 
 Thanh viên thuốc thông minh (Dynamic Island) gọn nhẹ viết thuần bằng **Rust + Win32 / Direct2D / WinRT Composition** cho Windows 11.
 
-## Tính năng chính (`v0.4.0`)
+> **English Overview:** Win Dynamic Island is a lightweight, native open-source Dynamic Island utility for Windows 11 written in Rust (`Win32`, `Direct2D`, `DirectWrite`, `WinRT Composition`). It provides live media controls (GSMTC), volume/battery/Bluetooth HUDs, multi-channel app notifications, an OLE drag-and-drop file shelf, and a 7-tab Liquid Glass settings window with zero idle CPU usage and hybrid-GPU power efficiency.
+
+## Tính năng chính (`v0.4.1`)
 - **Hiệu ứng kính Liquid Glass thời gian thực:** Sử dụng `Windows::UI::Composition` (`HostBackdropBrush` qua chuỗi `CLSID_D2D1Saturation` + `CLSID_D2D1GaussianBlur`) kết hợp `CompositionDrawingSurface` đồng pha, lớp kính khói chống lóa và tự đồng bộ sắc màu + điểm nhấn theo ảnh bìa hoặc ảnh Theme.
 - **Cửa sổ Cài đặt Liquid Glass độc lập (7 Tab):** Mở vừa đủ (`1040 x 680` DIP, phóng to `Maximize` giữ nguyên Taskbar, `Esc` / `X` / chuột phải đảo để bật-tắt nhanh) gồm 7 tab: `Hiển thị`, `HUD & Âm thanh`, `Thông báo`, `Khay tệp`, `Theme ảnh`, `Anti & Hệ thống` (kèm khu xem trước 10 trạng thái Anti) và `Cập nhật`.
 - **Theme ảnh tự chọn & Cắt thu phóng trực quan:** Hỗ trợ chọn ảnh `.jpg`/`.png` (giải mã `1024px`, làm mờ `O(w * h)`, thu phóng `25%..=250%`, kéo chọn vùng cắt, độ mờ `0..=28px`, lớp phủ tối `0%..=100%`), phủ kín mép bo tròn trên đảo chính, cửa sổ Cài đặt và tùy chọn đồng bộ sang Khay tệp, kèm khung xem trước 6 dạng giao diện.
@@ -50,17 +52,19 @@ Thành phẩm bản phát hành nằm tại `target\release\win-dynamic-island.e
 ## Giấy phép (License)
 Dự án được phát hành theo giấy phép mã nguồn mở **MIT** (xem chi tiết tại [LICENSE](LICENSE)).
 
-## Chính sách ký mã nguồn (Code Signing Policy)
+## Code Signing Policy
 Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-- **Phạm vi ký số:** Chỉ ký các tệp phát hành Windows chính thức được biên dịch trực tiếp từ mã nguồn thông qua GitHub Actions (`.github/workflows/release.yml`), bao gồm `win-dynamic-island.exe` và `WinDynamicIsland-Setup.exe`. Không ký các bản dựng cục bộ trên máy cá nhân hay bản dựng từ pull request chưa duyệt.
-- **Vai trò và trách nhiệm:**
-  - **Committers & Reviewers:** `@kha0305` (duy trì mã nguồn và kiểm duyệt thay đổi trước khi hợp nhất vào nhánh `main`).
-  - **Approvers:** `@kha0305` (kiểm tra và phê duyệt thủ công từng yêu cầu ký phát hành trên SignPath, bật xác thực đa yếu tố MFA).
-- **Chính sách quyền riêng tư (Privacy Policy):** Ứng dụng hoạt động hoàn toàn cục bộ trên Windows, không thu thập dữ liệu đo từ xa (telemetry) và không gửi dữ liệu cá nhân của người dùng ra máy chủ bên ngoài. Kết nối mạng duy nhất là yêu cầu HTTPS tùy chọn tới GitHub Releases (`WinHTTP`) để kiểm tra và tải bản cập nhật có xác thực `SHA-256`.
-- **Kiểm tra chữ ký và báo lỗi:** Sau khi tải bản phát hành đã ký, có thể kiểm tra bằng PowerShell:
+- **Scope (Phạm vi ký số):** Only official Windows release binaries built directly from source code via GitHub Actions (`.github/workflows/release.yml`) are signed: `win-dynamic-island.exe` and `WinDynamicIsland-Setup.exe`. Local developer builds and unmerged pull-request builds are never signed.
+- **Team Roles & Responsibilities (Vai trò và trách nhiệm):**
+  - **Committers & Reviewers:** `@kha0305` (maintains source code and reviews changes before merging to `main`).
+  - **Approvers:** `@kha0305` (manually reviews and approves release signing requests on SignPath with MFA enabled).
+- **Verification & Reporting (Kiểm tra chữ ký và báo lỗi):** Verify official signed binaries via PowerShell:
   ```powershell
   Get-AuthenticodeSignature .\WinDynamicIsland-Setup.exe | Format-List Status, SignerCertificate
   ```
-  Nếu phát hiện tệp bất thường hoặc nghi ngờ sai lệch chữ ký, vui lòng báo cáo trực tiếp tại [GitHub Issues](https://github.com/kha0305/dynamic-island-win/issues).
+  See [SECURITY.md](SECURITY.md) or open an issue at [GitHub Issues](https://github.com/kha0305/dynamic-island-win/issues) to report suspicious or tampered binaries.
+
+## Privacy Policy
+Win Dynamic Island runs locally on Windows, collects zero telemetry, and does not transmit private user data to external servers. The only network activity is an optional user-initiated HTTPS request to GitHub Releases (`WinHTTP`) to check for and download updates verified by `SHA-256` checksums.
 
