@@ -838,6 +838,36 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
 
 ---
 
+### Mục #055 — Lưu danh sách ý tưởng mở rộng chờ duyệt (`specs/dynamic-island/ideas.md`)
+- **Thời gian thực hiện:** 2026-12-07T07:33:00+07:00
+- **Phạm vi thay đổi:**
+  - [specs/dynamic-island/ideas.md](specs/dynamic-island/ideas.md): Tạo tài liệu backlog tổng hợp 13 ý tưởng cho các phiên bản `v0.4.2+` (Pomodoro, Quick Actions, Theo dõi phần cứng an toàn iGPU, Clipboard -> Khay tệp, Theo dõi Downloads, Per-App Volume Mixer, Thumbnail/nén ảnh trong Khay, Keep Awake, Privacy Mic/Cam + Share Screen, Win11 Native OCR, Hotkey + Brightness HUD + Virtual Desktop, Tùy biến Slim + Scratchpad, Đếm giờ & âm báo Anti) kèm ghi chú ràng buộc kỹ thuật Win32/Hybrid GPU.
+  - [TASK_MEMORY.md](TASK_MEMORY.md) & [NHAT_KY_HOAT_DONG.md](NHAT_KY_HOAT_DONG.md): Bổ sung tham chiếu tới `specs/dynamic-island/ideas.md`.
+- **Kiểm chứng thực tế:** Chỉ cập nhật tài liệu, không thay đổi mã nguồn Rust (`src/`) hay cấu hình dựng.
+
+---
+
+### Mục #056 — Rà soát toàn bộ UI/UX theo Apple HIG (`apple-design`) & lập kế hoạch `apple-hig-polish` (`v0.4.2`)
+- **Thời gian thực hiện:** 2026-12-11T00:41:00+07:00
+- **Phạm vi công việc:** Rà soát toàn bộ giao diện hiện tại (`src/renderer/`, `src/state/`, `src/window/settings_win.rs`) theo 5 lăng kính của skill `apple-design` (Accessibility, Platform conventions, Visual design & Craft, Interaction, Content & writing) và lập đặc tả + kế hoạch nâng cấp cho phiên bản `v0.4.2` (chưa viết mã nguồn, tạm dừng theo yêu cầu người dùng để làm vào ngày mai).
+- **Các tệp đã tạo/cập nhật:**
+  - [specs/apple-hig-polish/spec.md](specs/apple-hig-polish/spec.md): Đặc tả Phase 1 & 2 gồm 4 nhóm yêu cầu (Trợ năng hệ thống Windows `EnableTransparency`/`SPI_GETCLIENTAREAANIMATION`/`SPI_GETHIGHCONTRAST`, Điều hướng bàn phím đầy đủ + vòng focus trong Cửa sổ Cài đặt, Tách lớp Liquid Glass `Regular sigma=22.0` vs `Clear sigma=7.5` + Content Layer + nâng tương phản Theme sáng + tiêu đề theo Tab + nhớ `last_settings_tab` + xác nhận thoát 2 bước, và Công thái học Hitbox Khay tệp/Thông báo + bo góc đồng tâm).
+  - [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md): Kế hoạch kỹ thuật Phase 4 liệt kê 11 nhóm tệp sẽ sửa (0 crate mới, 0 feature `Cargo.toml` mới), thứ tự triển khai cuốn chiếu 5 bước và biện pháp phòng ngừa rủi ro.
+  - [NHAT_KY_HOAT_DONG.md](NHAT_KY_HOAT_DONG.md) & [TASK_MEMORY.md](TASK_MEMORY.md): Ghi chú bàn giao để tiếp tục triển khai vào phiên tiếp theo.
+- **Kiểm chứng thực tế:** Chỉ rà soát mã nguồn và lập tài liệu spec/plan, chưa chỉnh sửa bất kỳ tệp nào trong `src/` hay `Cargo.toml`.
+
+---
+
+### Mục #057 — Bổ sung tệp `LICENSE` (MIT) và `Code Signing Policy` trong `README.md` cho hồ sơ SignPath Foundation
+- **Thời gian thực hiện:** 2026-12-28T00:48:30+07:00
+- **Phạm vi công việc:** Hoàn thiện 2 điều kiện hồ sơ bắt buộc để đăng ký chứng chỉ ký số mã nguồn mở miễn phí của SignPath Foundation cho kho lưu trữ `kha0305/dynamic-island-win`.
+- **Các tệp đã tạo/cập nhật:**
+  - [LICENSE](LICENSE): Tạo giấy phép mã nguồn mở chuẩn OSI **MIT License** (`Copyright (c) 2026 kha0305`).
+  - [README.md](README.md): Bổ sung mục **Giấy phép (License)** và **Chính sách ký mã nguồn (Code Signing Policy)** theo đúng mẫu SignPath Foundation (phạm vi `win-dynamic-island.exe` và `WinDynamicIsland-Setup.exe`, phân vai `@kha0305`, chính sách quyền riêng tư cục bộ, lệnh PowerShell kiểm tra chữ ký).
+- **Kiểm chứng thực tế:** Chỉ bổ sung tài liệu pháp lý/chính sách, không sửa mã nguồn Rust (`src/`) hay `Cargo.toml`; đã kiểm tra UTF-8 và 0 emoji.
+
+---
+
 ## Chốt bàn giao cuối phiên (Session Handoff)
-- **Trạng thái hiện tại:** Đã hoàn tất, kiểm chứng toàn diện và phát hành hotfix **`v0.4.1`** lên Git (`main` + tag `v0.4.1` kích hoạt GitHub Actions Release); đã cài đặt bản `v0.4.1` lên máy và dọn sạch `target/` giữ thư mục dự án gọn nhẹ.
-- **Việc tiếp theo:** Theo dõi trạng thái GitHub Release `v0.4.1` hoặc tiếp tục các tính năng `v0.4.2+` khi người dùng yêu cầu.
+- **Trạng thái hiện tại:** Bản phát hành ổn định trên máy và GitHub vẫn là **`v0.4.1`**. Đã hoàn tất rà soát UI/UX theo skill `apple-design` và soạn xong [specs/apple-hig-polish/spec.md](specs/apple-hig-polish/spec.md) cùng [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md) ở **Phase 4 (chờ duyệt để triển khai)**.
+- **Việc tiếp theo (phiên mai):** Xác nhận duyệt (hoặc chỉnh sửa) [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md) -> tách `specs/apple-hig-polish/tasks.md` (Phase 5) -> triển khai cuốn chiếu 5 bước (Phase 6) và kiểm chứng phát hành `v0.4.2`.

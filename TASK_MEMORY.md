@@ -27,18 +27,19 @@
 | Thành phần | Đường dẫn | Trạng thái | Ghi chú |
 | :--- | :--- | :--- | :--- |
 | Luật riêng dự án | `GEMINI.md` | HOÀN TẤT | Kế thừa `global_rules.md` + ràng buộc Win32/Rust |
-| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi `Mục #001–#054` đến bản phát hành hotfix `v0.4.1` |
+| Nhật ký hoạt động | `NHAT_KY_HOAT_DONG.md` | HOÀN TẤT | Đã ghi `Mục #001–#056` đến bản phát hành `v0.4.1` và kế hoạch `apple-hig-polish` (`v0.4.2`) |
 | Sổ tay kiểm tra bug | `SO_TAY_KIEM_TRA_BUG.md` | HOÀN TẤT | Đã ghi `Lỗi #001–#036` và đối chiếu trước khi giao (`63/63` + `1/1`) |
-| Đặc tả tính năng | `specs/detached-settings-window/spec.md`, `specs/file-shelf-settings/spec.md` | ĐÃ PHÁT HÀNH | Đặc tả cửa sổ Cài đặt độc lập & Tab Khay tệp + Đếm thư mục (`v0.4.0`) |
-| Kế hoạch & Công việc | `specs/detached-settings-window/{plan,tasks}.md`, `specs/file-shelf-settings/plan.md` | HOÀN TẤT `v0.4.0` | Đã hoàn tất triển khai, sửa bug toàn diện và phát hành `v0.4.0` |
+| Đặc tả & Backlog ý tưởng | `specs/apple-hig-polish/spec.md`, `specs/dynamic-island/ideas.md` | CHỜ DUYỆT `v0.4.2` | Đã soạn xong đặc tả nâng cấp UI/UX theo Apple HIG (`apple-hig-polish`) và lưu 13 ý tưởng backlog |
+| Kế hoạch & Công việc | `specs/apple-hig-polish/plan.md` | CHỜ DUYỆT (PHASE 4) | Đã lập kế hoạch 4 nhóm nâng cấp (0 crate mới), tạm dừng chờ phiên mai duyệt và triển khai |
 | Mã nguồn & Bản dựng | `Cargo.toml`, `build.rs`, `assets/app.ico`, `src/**/*.rs` | ĐÃ PHÁT HÀNH `v0.4.1` | `clippy --locked` (`0` cảnh báo), `63/63` + `1/1` tests đạt; đã cài bản `v0.4.1` và dọn sạch `target/`/`dist/` để giữ gọn nhẹ |
 
 ---
 
 ## 4. Trạng thái hiện tại & Việc cần làm tiếp theo
-1. **Những gì đã hoàn tất ở bản phát hành `v0.4.1` (`Mục #054`, kế thừa `v0.4.0`):**
-   - Sửa `Lỗi #036`: xác thực tồn tại `.exe` trong `are_anti_hooks_installed()`, tự đồng bộ đường dẫn `.exe` trong `~/.gemini/config/hooks.json` khi khởi động nếu lệch/mất, và lên lịch `TIMER_ANTI_EXPIRE_ID` theo `stale_limit_ms()` cho cả slot Anti `is_running()`.
-   - Đã cài đặt bản `v0.4.1` lên máy (`AppData\Local\Programs\WinDynamicIsland`) và dọn sạch `target/`/`dist/` giữ thư mục dự án gọn nhẹ.
-   - Đã hoàn tất trước đó từ `v0.4.0` (`Mục #044–#053`): Cửa sổ Cài đặt Liquid Glass 7 tab, Theme ảnh `1024px` + cắt/zoom `25%..=250%`, Thông báo đa kênh + quét `160` app, xem trước 10 trạng thái Anti, Khay tệp `336 DIP` đếm đệ quy thư mục + 8 tùy chọn và sửa Use-After-Free khi thoát (`Lỗi #035`).
-2. **Trạng thái Git & Release:**
-   - Đã commit, push nhánh `main` và đẩy tag `v0.4.1` lên GitHub để CI `.github/workflows/release.yml` tự build và phát hành bản hotfix chính thức.
+1. **Điểm dừng hiện tại (2026-12-11, chưa sửa mã nguồn `src/`):**
+   - Đã rà soát toàn bộ UI/UX của bản `v0.4.1` bằng skill `apple-design` và lập xong [specs/apple-hig-polish/spec.md](specs/apple-hig-polish/spec.md) + [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md) ở **Phase 4**.
+   - 4 nhóm hạng mục dự kiến cho `v0.4.2`: (1) Trợ năng hệ thống Windows (`EnableTransparency`, `SPI_GETCLIENTAREAANIMATION`, `SPI_GETHIGHCONTRAST`, `WM_SETTINGCHANGE`); (2) Điều hướng bàn phím đầy đủ + vòng focus trong Cửa sổ Cài đặt; (3) Tách lớp Liquid Glass (`Regular sigma=22.0` vs `Clear sigma=7.5`) + Content Layer + tương phản Theme sáng + tiêu đề theo Tab + nhớ `last_settings_tab` + xác nhận thoát 2 bước; (4) Công thái học Hitbox Khay tệp/Thông báo + bo góc đồng tâm.
+2. **Việc cần làm ở phiên tiếp theo:**
+   - Người dùng xác nhận duyệt (hoặc điều chỉnh) `specs/apple-hig-polish/plan.md` -> tạo `specs/apple-hig-polish/tasks.md` (Phase 5) -> triển khai cuốn chiếu 5 bước (Phase 6) và kiểm chứng phát hành `v0.4.2`.
+3. **Bản phát hành ổn định hiện hành:**
+   - Đã hoàn tất và đẩy `v0.4.1` lên `main` + tag `v0.4.1`, đã cài bản `v0.4.1` lên máy (`AppData\Local\Programs\WinDynamicIsland`) và dọn sạch `target/`/`dist/`.

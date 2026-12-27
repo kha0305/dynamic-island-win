@@ -46,3 +46,21 @@ cargo build --release --locked --bin win-dynamic-island-setup
 ```
 
 Thành phẩm bản phát hành nằm tại `target\release\win-dynamic-island.exe` và `target\release\win-dynamic-island-setup.exe`.
+
+## Giấy phép (License)
+Dự án được phát hành theo giấy phép mã nguồn mở **MIT** (xem chi tiết tại [LICENSE](LICENSE)).
+
+## Chính sách ký mã nguồn (Code Signing Policy)
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Phạm vi ký số:** Chỉ ký các tệp phát hành Windows chính thức được biên dịch trực tiếp từ mã nguồn thông qua GitHub Actions (`.github/workflows/release.yml`), bao gồm `win-dynamic-island.exe` và `WinDynamicIsland-Setup.exe`. Không ký các bản dựng cục bộ trên máy cá nhân hay bản dựng từ pull request chưa duyệt.
+- **Vai trò và trách nhiệm:**
+  - **Committers & Reviewers:** `@kha0305` (duy trì mã nguồn và kiểm duyệt thay đổi trước khi hợp nhất vào nhánh `main`).
+  - **Approvers:** `@kha0305` (kiểm tra và phê duyệt thủ công từng yêu cầu ký phát hành trên SignPath, bật xác thực đa yếu tố MFA).
+- **Chính sách quyền riêng tư (Privacy Policy):** Ứng dụng hoạt động hoàn toàn cục bộ trên Windows, không thu thập dữ liệu đo từ xa (telemetry) và không gửi dữ liệu cá nhân của người dùng ra máy chủ bên ngoài. Kết nối mạng duy nhất là yêu cầu HTTPS tùy chọn tới GitHub Releases (`WinHTTP`) để kiểm tra và tải bản cập nhật có xác thực `SHA-256`.
+- **Kiểm tra chữ ký và báo lỗi:** Sau khi tải bản phát hành đã ký, có thể kiểm tra bằng PowerShell:
+  ```powershell
+  Get-AuthenticodeSignature .\WinDynamicIsland-Setup.exe | Format-List Status, SignerCertificate
+  ```
+  Nếu phát hiện tệp bất thường hoặc nghi ngờ sai lệch chữ ký, vui lòng báo cáo trực tiếp tại [GitHub Issues](https://github.com/kha0305/dynamic-island-win/issues).
+
