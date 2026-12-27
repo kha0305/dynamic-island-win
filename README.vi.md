@@ -1,25 +1,25 @@
+<h1 align="center">Win Dynamic Island</h1>
+
 <p align="center">
-  <img src="assets/banner.svg" alt="Win Dynamic Island Banner" width="100%" />
+  Thanh viên thuốc <code>Dynamic Island</code> gọn nhẹ cho <code>Windows 11</code> viết thuần bằng <code>Rust</code><br/>
+  với kính mờ <code>WinRT Liquid Glass</code>, <code>Direct2D</code>, điều khiển nhạc, HUD hệ thống và khay kéo thả tệp OLE.
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> | <strong>Tiếng Việt</strong>
+  <img src="https://img.shields.io/badge/Nền%20tảng-Windows%2011%20x64-0078D4" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Rust-Thuần%20Native-DEA584" alt="Thuần Rust" />
+  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?label=Phiên%20bản&color=2563EB" alt="Phiên bản mới nhất" /></a>
+  <img src="https://img.shields.io/badge/CPU%20khi%20rảnh-0%25-22C55E" alt="0% CPU khi rảnh" />
+  <a href="#chính-sách-ký-mã-nguồn"><img src="https://img.shields.io/badge/Ký%20số-SignPath-6366F1" alt="SignPath Foundation" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Giấy%20phép-MIT-EAB308" alt="Giấy phép MIT" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?style=flat-square&color=38BDF8" alt="Phiên bản mới nhất" /></a>
-  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
-  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=flat-square" alt="Thuần Rust" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="Giấy phép MIT" /></a>
-  <a href="#chính-sách-ký-mã-nguồn"><img src="https://img.shields.io/badge/Code%20Signing-SignPath%20Foundation-6366F1?style=flat-square" alt="SignPath Foundation" /></a>
-</p>
-
-<p align="center">
-  <a href="#tính-năng">Tính năng</a> ·
-  <a href="#tải-về-và-cài-đặt">Tải về và Cài đặt</a> ·
-  <a href="#tự-biên-dịch-từ-mã-nguồn">Tự biên dịch</a> ·
-  <a href="#chính-sách-ký-mã-nguồn">Chính sách ký mã nguồn</a> ·
-  <a href="#quyền-riêng-tư">Quyền riêng tư</a> ·
+  <a href="README.md">English</a> •
+  <a href="#tính-năng">Tính năng</a> •
+  <a href="#tải-về-và-cài-đặt">Tải về và Cài đặt</a> •
+  <a href="#tự-biên-dịch-từ-mã-nguồn">Tự biên dịch</a> •
+  <a href="#chính-sách-ký-mã-nguồn">Chính sách ký mã nguồn</a> •
   <a href="SECURITY.md">Bảo mật</a>
 </p>
 

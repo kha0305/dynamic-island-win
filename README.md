@@ -1,25 +1,25 @@
+<h1 align="center">Win Dynamic Island</h1>
+
 <p align="center">
-  <img src="assets/banner.svg" alt="Win Dynamic Island Banner" width="100%" />
+  A lightweight, zero-runtime <code>Windows 11</code> Dynamic Island written purely in <code>Rust</code><br/>
+  with real-time <code>WinRT Liquid Glass</code>, <code>Direct2D</code>, media controls, system HUDs, and an OLE file shelf.
 </p>
 
 <p align="center">
-  <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4" alt="Platform Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584" alt="Pure Rust" />
+  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?label=Release&color=2563EB" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Idle%20CPU-0%25-22C55E" alt="0% Idle CPU" />
+  <a href="#code-signing-policy"><img src="https://img.shields.io/badge/Code%20Signing-SignPath-6366F1" alt="SignPath Foundation" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-EAB308" alt="MIT License" /></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
-  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
-  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=flat-square" alt="Pure Rust" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" /></a>
-  <a href="#code-signing-policy"><img src="https://img.shields.io/badge/Code%20Signing-SignPath%20Foundation-6366F1?style=flat-square" alt="SignPath Foundation" /></a>
-</p>
-
-<p align="center">
-  <a href="#features">Features</a> ·
-  <a href="#download--install">Download &amp; Install</a> ·
-  <a href="#build-from-source">Build from Source</a> ·
-  <a href="#code-signing-policy">Code Signing Policy</a> ·
-  <a href="#privacy-policy">Privacy Policy</a> ·
+  <a href="README.vi.md">Tiếng Việt</a> •
+  <a href="#features">Features</a> •
+  <a href="#download--install">Download &amp; Install</a> •
+  <a href="#build-from-source">Build from Source</a> •
+  <a href="#code-signing-policy">Code Signing Policy</a> •
   <a href="SECURITY.md">Security</a>
 </p>
 
