@@ -418,7 +418,7 @@ impl CompositionHost {
                 content_visual,
                 ..
             } => {
-                // Tạo mới bề mặt theo đúng kích thước pixel vật lý và gán lại brush để tránh kẹt tỷ lệ 1x khi đổi DPI/màn hình.
+                // Recreate the surface at exact physical pixel size and rebind brush to avoid 1x scaling lock on DPI/monitor changes.
                 let new_surface = graphics_device.CreateDrawingSurface(
                     Size {
                         Width: surface_w_px,
@@ -642,7 +642,7 @@ fn create_blurred_host_backdrop_brush(
     let param_name = HSTRING::from("backdrop");
     let source_param = CompositionEffectSourceParameter::Create(&param_name)?;
 
-    // Chuỗi Saturation -> GaussianBlur tạo độ trong và sắc màu rực nhẹ chuẩn Liquid Glass.
+    // Saturation -> GaussianBlur chain yields crisp translucency and subtle vibrancy for Liquid Glass.
     let saturated: IGraphicsEffectSource = HostBackdropSaturationEffect {
         saturation: 1.32,
         source: source_param.clone(),

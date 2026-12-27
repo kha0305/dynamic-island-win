@@ -543,7 +543,7 @@ impl IslandRenderer {
         let stroke = Some(&self.icons.round_stroke);
         let w = 1.55 * s;
         unsafe {
-            // Vòng cung trùm đầu
+            // Headband arc
             canvas.ctx.DrawLine(
                 Vector2 { X: cx - 5.4 * s, Y: cy + 1.0 * s },
                 Vector2 { X: cx - 4.4 * s, Y: cy - 3.6 * s },
@@ -572,7 +572,7 @@ impl IslandRenderer {
                 w,
                 stroke,
             );
-            // Hai chụp tai
+            // Left and right earcups
             let left_cup = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: cx - 6.6 * s,

@@ -7,7 +7,7 @@ use super::*;
 fn spring_converges_and_stays_stable_on_large_dt_spike() {
     let mut spring = SpringScalar::new(156.0);
     spring.set_target(424.0);
-    // Giả lập frame bị trễ nặng 1.0 giây vẫn không được nổ giá trị.
+    // Simulating a heavy 1.0s frame hitch must never diverge.
     let _ = spring.step(1.0, 330.0, 28.5);
     assert!(spring.value.is_finite());
     assert!(spring.value > 156.0 && spring.value < 600.0);
@@ -319,12 +319,12 @@ fn effective_mode_respects_fullscreen_visibility_and_auto_hide() {
         effective_mode(IslandMode::Slim, &auto_idle, false, false, false),
         IslandMode::Hidden
     );
-    // Khi có HUD dù đang Tự ẩn khi rảnh, viên thuốc vẫn bung gọn lên Compact.
+    // When a HUD triggers while auto-hide-when-idle is enabled, the pill still expands to Compact.
     assert_eq!(
         effective_mode(IslandMode::Slim, &auto_idle, false, false, true),
         IslandMode::Compact
     );
-    // Nhưng không nhảy đè nếu đang ở Expanded hoặc AudioDevices.
+    // Must not override when already in Expanded or AudioDevices.
     assert_eq!(
         effective_mode(IslandMode::Expanded, &auto_idle, false, true, true),
         IslandMode::Expanded
@@ -509,7 +509,7 @@ fn file_shelf_stays_right_of_island_and_gates_delete_all_on_selection() {
     assert!(panel.left + panel.width <= MAX_SURFACE_WIDTH_DIP);
     assert!(panel.top + panel.height <= MAX_SURFACE_HEIGHT_DIP);
 
-    // Khi Khay đặt bên trái, Khay ở trái đảo còn Anti phụ tự dời sang phải đảo, không chồng chéo.
+    // With Shelf on the left, Shelf stays left of Island and secondary Anti shifts right without overlapping.
     let left_panel = shelf_pill_rect_with_position(
         expanded,
         IslandMode::Expanded,
@@ -540,7 +540,7 @@ fn file_shelf_stays_right_of_island_and_gates_delete_all_on_selection() {
         "Delete All hitbox must appear once >= 1 tickboxes are selected"
     );
 
-    // Không chồng lấn cặp hitbox nào trong Shelf panel.
+    // No pair of hitboxes inside the Shelf panel may overlap.
     for (i, a) in hitboxes.iter().enumerate() {
         assert!(a.rect.left >= panel.left && a.rect.right <= panel.left + panel.width);
         assert!(a.rect.top >= panel.top && a.rect.bottom <= panel.top + panel.height);

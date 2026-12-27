@@ -1,7 +1,7 @@
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::core::GUID;
 
-/// Mã GUID chuẩn của `GUID_ACDC_POWER_SOURCE` dùng cho `RegisterPowerSettingNotification`.
+/// Standard GUID for `GUID_ACDC_POWER_SOURCE` used with `RegisterPowerSettingNotification`.
 pub const GUID_ACDC_POWER_SOURCE: GUID = GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub struct PowerStateTracker {
 }
 
 impl PowerStateTracker {
-    /// Kích hoạt tức thời theo thông báo AC/DC từ `WM_POWERBROADCAST` không cần chờ ACPI EC.
+    /// Triggers immediately on AC/DC notifications from `WM_POWERBROADCAST` without waiting for ACPI EC.
     pub fn evaluate_ac_hint(&mut self, on_ac: bool) -> Option<(PowerSnapshot, bool)> {
         let mut snap = self.last?;
         if !snap.has_battery || snap.on_ac == on_ac {
@@ -48,7 +48,7 @@ impl PowerStateTracker {
         self.last
     }
 
-    /// Trả về `Some((snapshot, is_low_battery_alert))` chỉ khi đổi trạng thái sạc hoặc tụt xuống mốc pin yếu.
+    /// Returns `Some((snapshot, is_low_battery_alert))` only on charging toggle or crossing low-battery thresholds.
     pub fn evaluate_update(&mut self, next: PowerSnapshot) -> Option<(PowerSnapshot, bool)> {
         let Some(prev) = self.last else {
             self.last = Some(next);

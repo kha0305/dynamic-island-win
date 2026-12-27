@@ -19,6 +19,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcessId, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
@@ -38,7 +39,7 @@ const ANTI_HOOK_KEY: &str = "win-dynamic-island-status";
 const ANTI_PROGRESS_FILE_NAME: &str = "anti-progress.json";
 const ANTI_SESSIONS_DIR_NAME: &str = "anti-sessions";
 const IDE_TRANSCRIPT_FILE_NAME: &str = "transcript.jsonl";
-/// Nếu trạng thái đang chạy không cập nhật quá 6 phút thì coi như phiên đã kết thúc/treo.
+/// If a running state has not updated for over 6 minutes, treat the session as ended or stale.
 const STALE_RUNNING_MS: u64 = 360_000;
 const IDE_STARTUP_RECENT_MS: u64 = 15_000;
 const SESSION_RETENTION_MS: u64 = 1_800_000;
@@ -523,7 +524,7 @@ pub fn collect_ancestor_pids_from_entries(
             if let Some(parent_src) = classify_exe_name_to_source(p_exe)
                 && parent_src != source
             {
-                // Bỏ qua tiến trình con dùng chung (như `agy.exe --hub` do `Antigravity IDE.exe` sinh ra).
+                // Skip shared child processes (such as `agy.exe --hub` spawned by `Antigravity IDE.exe`).
                 owned_by_other_anti = true;
                 break;
             }
@@ -749,7 +750,7 @@ fn read_transcript_tail_text(transcript_path: &Path) -> Option<(String, u64)> {
     Some((String::from_utf8_lossy(tail_bytes).into_owned(), modified_ms))
 }
 
-/// Đọc tối đa phần đuôi `transcript.jsonl` để nắm ngay tool đang chuẩn bị chạy mà không nạp cả tệp lớn.
+/// Reads only the tail of `transcript.jsonl` to detect the active tool without loading large files.
 fn infer_state_from_transcript_tail(
     transcript_path: &Path,
     had_prev_error: bool,
@@ -1095,7 +1096,7 @@ pub fn derive_anti_progress_from_hook_with_source(
     }
 }
 
-/// Chạy khi binary được gọi với `--anti-hook <EVENT>` từ `~/.gemini/config/hooks.json`.
+/// Entry point when invoked with `--anti-hook <EVENT>` from `~/.gemini/config/hooks.json`.
 pub fn run_anti_hook_cli(event_name: &str) -> i32 {
     let mut stdin_buf = String::new();
     let _ = std::io::stdin().read_to_string(&mut stdin_buf);
@@ -1475,13 +1476,17 @@ fn post_anti_wake(hwnd_raw: usize) {
     }
 }
 
+struct DirWatchIo {
+    buf: [u8; 8192],
+    overlapped: OVERLAPPED,
+}
+
 struct DirWatch {
     _dir_guard: HandleGuard,
     _io_guard: HandleGuard,
     dir_handle: HANDLE,
     io_event: HANDLE,
-    buf: [u8; 8192],
-    overlapped: windows::Win32::System::IO::OVERLAPPED,
+    io: Box<DirWatchIo>,
     pending: bool,
     subtree: bool,
 }
@@ -1516,11 +1521,13 @@ impl DirWatch {
             _io_guard: io_guard,
             dir_handle: dir_raw,
             io_event,
-            buf: [0_u8; 8192],
-            overlapped: windows::Win32::System::IO::OVERLAPPED {
-                hEvent: io_event,
-                ..Default::default()
-            },
+            io: Box::new(DirWatchIo {
+                buf: [0_u8; 8192],
+                overlapped: OVERLAPPED {
+                    hEvent: io_event,
+                    ..Default::default()
+                },
+            }),
             pending: false,
             subtree,
         })
@@ -1533,16 +1540,20 @@ impl DirWatch {
         unsafe {
             let _ = ResetEvent(self.io_event);
         }
+        self.io.overlapped = OVERLAPPED {
+            hEvent: self.io_event,
+            ..Default::default()
+        };
         let mut bytes_returned = 0_u32;
         let issued = unsafe {
             ReadDirectoryChangesW(
                 self.dir_handle,
-                self.buf.as_mut_ptr().cast(),
-                self.buf.len() as u32,
+                self.io.buf.as_mut_ptr().cast(),
+                self.io.buf.len() as u32,
                 self.subtree,
                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
                 Some(&mut bytes_returned),
-                Some(&mut self.overlapped),
+                Some(&mut self.io.overlapped),
                 None,
             )
         };
@@ -1561,9 +1572,9 @@ impl DirWatch {
         self.pending = false;
         let mut got = 0_u32;
         let ok = unsafe {
-            windows::Win32::System::IO::GetOverlappedResult(
+            GetOverlappedResult(
                 self.dir_handle,
-                &self.overlapped,
+                &self.io.overlapped,
                 &mut got,
                 false,
             )
@@ -1571,7 +1582,20 @@ impl DirWatch {
         if ok.is_err() || got == 0 {
             return None;
         }
-        Some(extract_changed_filenames(&self.buf[..got as usize]))
+        Some(extract_changed_filenames(&self.io.buf[..got as usize]))
+    }
+}
+
+impl Drop for DirWatch {
+    fn drop(&mut self) {
+        if self.pending {
+            self.pending = false;
+            unsafe {
+                let _ = CancelIoEx(self.dir_handle, None);
+                let mut got = 0_u32;
+                let _ = GetOverlappedResult(self.dir_handle, &self.io.overlapped, &mut got, true);
+            }
+        }
     }
 }
 
@@ -1584,7 +1608,9 @@ fn extract_changed_filenames(buf: &[u8]) -> Vec<String> {
             info.Action,
             FILE_ACTION_ADDED | FILE_ACTION_MODIFIED | FILE_ACTION_RENAMED_NEW_NAME
         ) {
-            let name_u16_len = info.FileNameLength as usize / 2;
+            let name_offset = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
+            let max_name_bytes = buf.len().saturating_sub(offset + name_offset);
+            let name_u16_len = (info.FileNameLength as usize).min(max_name_bytes) / 2;
             let name_ptr = info.FileName.as_ptr();
             let slice = unsafe { std::slice::from_raw_parts(name_ptr, name_u16_len) };
             names.push(String::from_utf16_lossy(slice));
@@ -1922,7 +1948,7 @@ mod tests {
         };
         let shared_path = Some(r"C:\Users\Bob\.gemini\antigravity\brain\123\transcript.jsonl");
 
-        // Cài Anti IDE ở bất kỳ ổ/thư mục nào (ví dụ D:\Tools\Custom\Antigravity IDE.exe) nhưng dùng chung .gemini/antigravity/
+        // Anti IDE installed on any drive/folder (e.g. D:\Tools\Custom\Antigravity IDE.exe) sharing .gemini/antigravity/
         let ide_src = classify_anti_source_inputs(
             &empty_env,
             &[String::from("cmd.exe"), String::from("Antigravity IDE.exe")],
@@ -1932,7 +1958,7 @@ mod tests {
         );
         assert_eq!(ide_src, AntiSource::AntiIde);
 
-        // Anti App chạy từ Antigravity.exe
+        // Anti App launched from Antigravity.exe
         let app_src = classify_anti_source_inputs(
             &empty_env,
             &[String::from("Antigravity.exe")],
@@ -1942,7 +1968,7 @@ mod tests {
         );
         assert_eq!(app_src, AntiSource::AntiApp);
 
-        // agy CLI qua env phiên dù không có đường dẫn antigravity-cli/
+        // agy CLI detected via session env even without an antigravity-cli/ path
         let cli_env = AntiEnvHints {
             ls_version: Some("cli-1.5.18"),
             jetski_app_data_dir: Some("antigravity-cli"),
@@ -1954,7 +1980,7 @@ mod tests {
             AntiSource::AgyCli
         );
 
-        // Cây cha bị ngắt khi dùng chung .gemini/antigravity/, chỉ có Antigravity IDE.exe đang chạy
+        // Broken parent process tree sharing .gemini/antigravity/ with only Antigravity IDE.exe running
         assert_eq!(
             classify_anti_source_inputs(
                 &empty_env,
@@ -1966,7 +1992,7 @@ mod tests {
             AntiSource::AntiIde
         );
 
-        // Rút gọn lệnh PowerShell thô & ưu tiên toolSummary
+        // Truncate raw PowerShell command and prefer toolSummary
         assert_eq!(
             summarize_command_hint(r#"$winSrc = "C:\Users\ASUS\.cargo\registry""#),
             "Truy vấn PowerShell"
@@ -2085,5 +2111,30 @@ mod tests {
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dir_watch_drop_cancels_pending_io_and_clamps_filename_bounds() {
+        let dir = std::env::temp_dir().join(format!(
+            "wdi_dirwatch_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut watch = DirWatch::open(&dir, true).expect("open temp DirWatch");
+        assert!(watch.arm(), "DirWatch arm must succeed on temp directory");
+        assert!(watch.pending);
+        drop(watch);
+        let _ = fs::remove_dir_all(&dir);
+
+        // Verify FileNameLength exceeding buffer length is safely clamped (no out-of-bounds read).
+        let mut raw = vec![0_u8; size_of::<FILE_NOTIFY_INFORMATION>() + 4];
+        let action_bytes = FILE_ACTION_MODIFIED.0.to_le_bytes();
+        raw[4..8].copy_from_slice(&action_bytes);
+        raw[8..12].copy_from_slice(&9999_u32.to_le_bytes());
+        raw[12..14].copy_from_slice(&(b'a' as u16).to_le_bytes());
+        raw[14..16].copy_from_slice(&(b'b' as u16).to_le_bytes());
+        let names = extract_changed_filenames(&raw);
+        assert_eq!(names.len(), 1);
+        assert!(names[0].starts_with("ab"));
     }
 }

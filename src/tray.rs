@@ -460,7 +460,7 @@ fn write_wide_slice(dest: &mut [u16], text: &str) {
     }
 }
 
-/// Tạo biểu tượng viên thuốc 16x16 trong bộ nhớ để không phụ thuộc tệp .ico ngoài.
+/// Builds a 16x16 pill tray icon in memory to avoid external .ico file dependencies.
 fn create_pill_tray_icon() -> windows::core::Result<HICON> {
     const SIZE: i32 = 16;
     let mut bgra = vec![0u8; (SIZE * SIZE * 4) as usize];

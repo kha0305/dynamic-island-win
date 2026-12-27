@@ -5,7 +5,7 @@ use super::{
 
 pub const MAX_MEDIA_SESSION_CHIPS: usize = 4;
 
-/// Bố cục nút bấm dùng chung giữa lớp vẽ (`renderer`) và xử lý chuột (`window`).
+/// Shared interactive button layout between `renderer` and `window` hit-testing.
 pub fn fill_interactive_hitboxes(pill: PillRectDip, mode: IslandMode, out: &mut Vec<UiHitbox>) {
     out.clear();
     match mode {
@@ -345,7 +345,7 @@ fn fill_expanded_hitboxes(pill: PillRectDip, out: &mut Vec<UiHitbox>) {
     ]);
 }
 
-/// Mở rộng biên nhận nhấn chuột hai đầu thanh timeline để dễ bắt điểm 0% và 100%.
+/// Expands timeline hit bounds on both ends so 0% and 100% are easy to grab.
 pub fn timeline_seek_hit_bounds(track: UiRectDip) -> UiRectDip {
     UiRectDip {
         left: track.left - 14.0,
@@ -366,7 +366,7 @@ fn is_compact_click(down_pos: (f32, f32), up_pos: (f32, f32)) -> bool {
     (dx * dx + dy * dy).sqrt() <= 8.0
 }
 
-/// Chỉ cho phép thu gọn khi nhấn gọn ở vùng tiêu đề phía trên, tránh trượt tay vùng timeline/nút bấm.
+/// Allows collapsing only on clean clicks in the upper header area, avoiding stray clicks near timeline/controls.
 pub fn should_collapse_expanded_on_blank_click(
     pill: PillRectDip,
     down_pos: (f32, f32),
@@ -379,7 +379,7 @@ pub fn should_collapse_expanded_on_blank_click(
     down_pos.1 < header_limit_y && up_pos.1 < header_limit_y
 }
 
-/// Cho phép bấm vào thanh tiêu đề phía trên của bảng Cài đặt / Thiết bị phát để quay lại nhanh.
+/// Allows clicking the top header bar of Settings / AudioDevices to navigate back quickly.
 pub fn should_close_subview_on_header_click(
     pill: PillRectDip,
     down_pos: (f32, f32),
@@ -395,7 +395,7 @@ pub fn should_close_subview_on_header_click(
         && up_pos.1 < header_limit_y
 }
 
-/// Cho phép bấm vào thanh tiêu đề phía trên của Khay tệp để thu gọn nhanh.
+/// Allows clicking the top header bar of the File Shelf to collapse quickly.
 pub fn should_collapse_shelf_on_header_click(
     rect: PillRectDip,
     down_pos: (f32, f32),
@@ -1344,7 +1344,7 @@ pub fn fill_shelf_hitboxes(
         });
     }
 
-    // Chỉ tạo hitbox nút Delete All khi có ít nhất 1 tickbox đang được chọn.
+    // Only emit the Delete All hitbox when at least one tickbox is checked.
     if selected_count > 0 {
         let footer_top = list_top + visible as f32 * row_h + visible.saturating_sub(1) as f32 * gap + 6.0;
         out.push(UiHitbox {

@@ -53,7 +53,7 @@ pub(super) mod policy_com {
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
     use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR, interface};
 
-    /// CLSID `CPolicyConfigClient` của Windows Core Audio để đổi thiết bị phát mặc định.
+    /// Windows Core Audio `CPolicyConfigClient` CLSID for switching the default audio playback device.
     const CLSID_CPOLICY_CONFIG_CLIENT: GUID =
         GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 

@@ -532,7 +532,7 @@ impl Default for AppConfig {
     }
 }
 
-/// Kích thước cố định tối đa của bề mặt SwapChain (DIP) đủ chứa Dynamic Island căn giữa và File Shelf cạnh phải trên màn FHD.
+/// Fixed maximum SwapChain surface size (DIP) large enough for centered Dynamic Island + side File Shelf on FHD.
 pub const MAX_SURFACE_WIDTH_DIP: f32 = 1160.0;
 pub const MAX_SURFACE_HEIGHT_DIP: f32 = 340.0;
 pub const SETTINGS_RESTORE_W_DIP: f32 = 1040.0;

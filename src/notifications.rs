@@ -31,7 +31,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{
     CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -445,7 +445,7 @@ impl TempWpnCopy {
         } else {
             let _ = fs::remove_file(&dst_wal);
         }
-        // Không sao chép `-shm` từ DB gốc để winsqlite3 tự phục hồi WAL từ `-wal` sạch sẽ.
+        // Do not copy `-shm` from the live DB so winsqlite3 cleanly recovers WAL from `-wal`.
         let _ = fs::remove_file(format!("{dst_str}-shm"));
         Some(Self { base })
     }
@@ -461,13 +461,17 @@ impl Drop for TempWpnCopy {
     }
 }
 
+struct DirWatchIo {
+    buf: [u8; 8192],
+    overlapped: OVERLAPPED,
+}
+
 struct DirWatch {
     _dir_guard: HandleGuard,
     _io_guard: HandleGuard,
     dir_handle: HANDLE,
     io_event: HANDLE,
-    buf: [u8; 8192],
-    overlapped: OVERLAPPED,
+    io: Box<DirWatchIo>,
     pending: bool,
 }
 
@@ -494,11 +498,13 @@ impl DirWatch {
             _io_guard: io_guard,
             dir_handle: dir_raw,
             io_event,
-            buf: [0_u8; 8192],
-            overlapped: OVERLAPPED {
-                hEvent: io_event,
-                ..Default::default()
-            },
+            io: Box::new(DirWatchIo {
+                buf: [0_u8; 8192],
+                overlapped: OVERLAPPED {
+                    hEvent: io_event,
+                    ..Default::default()
+                },
+            }),
             pending: false,
         })
     }
@@ -510,7 +516,7 @@ impl DirWatch {
         unsafe {
             let _ = ResetEvent(self.io_event);
         }
-        self.overlapped = OVERLAPPED {
+        self.io.overlapped = OVERLAPPED {
             hEvent: self.io_event,
             ..Default::default()
         };
@@ -518,14 +524,14 @@ impl DirWatch {
         let issued = unsafe {
             ReadDirectoryChangesW(
                 self.dir_handle,
-                self.buf.as_mut_ptr().cast(),
-                self.buf.len() as u32,
+                self.io.buf.as_mut_ptr().cast(),
+                self.io.buf.len() as u32,
                 false,
                 FILE_NOTIFY_CHANGE_FILE_NAME
                     | FILE_NOTIFY_CHANGE_LAST_WRITE
                     | FILE_NOTIFY_CHANGE_SIZE,
                 Some(&mut bytes_returned),
-                Some(&mut self.overlapped),
+                Some(&mut self.io.overlapped),
                 None,
             )
         };
@@ -543,11 +549,11 @@ impl DirWatch {
         }
         self.pending = false;
         let mut got = 0_u32;
-        let ok = unsafe { GetOverlappedResult(self.dir_handle, &self.overlapped, &mut got, false) };
+        let ok = unsafe { GetOverlappedResult(self.dir_handle, &self.io.overlapped, &mut got, false) };
         if ok.is_err() || got == 0 {
             return false;
         }
-        let buf = &self.buf[..got as usize];
+        let buf = &self.io.buf[..got as usize];
         let mut offset = 0_usize;
         while offset + size_of::<FILE_NOTIFY_INFORMATION>() <= buf.len() {
             let info = unsafe { &*(buf.as_ptr().add(offset) as *const FILE_NOTIFY_INFORMATION) };
@@ -555,7 +561,9 @@ impl DirWatch {
                 info.Action,
                 FILE_ACTION_ADDED | FILE_ACTION_MODIFIED | FILE_ACTION_RENAMED_NEW_NAME
             ) {
-                let name_u16_len = info.FileNameLength as usize / 2;
+                let name_offset = std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName);
+                let max_name_bytes = buf.len().saturating_sub(offset + name_offset);
+                let name_u16_len = (info.FileNameLength as usize).min(max_name_bytes) / 2;
                 let slice = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), name_u16_len) };
                 let lower = String::from_utf16_lossy(slice).to_ascii_lowercase();
                 if lower.starts_with("wpndatabase.db") {
@@ -568,6 +576,19 @@ impl DirWatch {
             offset = offset.saturating_add(info.NextEntryOffset as usize);
         }
         false
+    }
+}
+
+impl Drop for DirWatch {
+    fn drop(&mut self) {
+        if self.pending {
+            self.pending = false;
+            unsafe {
+                let _ = CancelIoEx(self.dir_handle, None);
+                let mut got = 0_u32;
+                let _ = GetOverlappedResult(self.dir_handle, &self.io.overlapped, &mut got, true);
+            }
+        }
     }
 }
 
@@ -811,7 +832,7 @@ fn notification_worker_loop(
             candidates.push(c);
         }
 
-        // Chờ ngắn (50 ms) để Windows hoàn tất WAL frame hoặc hoạt ảnh popup rồi đọc wpndatabase.db trước.
+        // Brief wait (50 ms) for Windows to flush WAL frames or popup animation before reading wpndatabase.db.
         thread::sleep(Duration::from_millis(50));
         while let Ok(c) = banner_rx.try_recv() {
             candidates.push(c);
@@ -1105,7 +1126,7 @@ pub fn parse_uia_toast_lines(
         return None;
     }
 
-    // CoreWindow Windows 11 toast: [AppName, Title, Body...] hoặc trích app từ win_name.
+    // Windows 11 CoreWindow toast: [AppName, Title, Body...] or derive app from win_name.
     let from_win = win_name
         .strip_prefix("Notification from ")
         .or_else(|| win_name.strip_prefix("Thông báo mới từ "))
@@ -1889,7 +1910,7 @@ fn hbitmap_to_pbgra(hbmp: HBITMAP) -> Option<DecodedArtwork> {
     if lines == 0 {
         return None;
     }
-    // Chuẩn hóa alpha premultiplied cho Direct2D.
+    // Convert to premultiplied alpha for Direct2D.
     for px in bgra.as_chunks_mut::<4>().0 {
         let a = px[3] as u16;
         if a < 255 {
@@ -2105,7 +2126,7 @@ mod tests {
             assert_eq!(init_id, 10);
             assert!(init_apps.iter().any(|a| a.aumid == "com.squirrel.Discord.Discord"));
 
-            // Mô phỏng Action Center xóa thông báo cũ và chèn thông báo mới có Order nhỏ hơn (1 < 50) trong WAL chưa checkpoint.
+            // Simulate Action Center deleting old rows and inserting a newer row with a lower Order (1 < 50) in an uncheckpointed WAL.
             exec_test_sql(&sqlite, raw_db, "DELETE FROM Notification;");
             exec_test_sql(
                 &sqlite,

@@ -201,7 +201,7 @@ impl DeviceChangeTracker {
                 .collect();
         }
 
-        // Khi rút thiết bị: đọc phantom devnode để lấy lại ContainerId, nếu mất devnode thì dùng instance_id.
+        // On removal: query phantom devnode to recover ContainerId, falling back to instance_id if gone.
         let inspected = inspect_instance_meta(instance_id, true);
         if let Some((_, ref meta)) = inspected
             && meta.category == DeviceHudCategory::Bluetooth
@@ -298,7 +298,7 @@ impl DeviceChangeTracker {
             self.bluetooth_states.insert(snap.container_key.clone(), snap);
         }
 
-        // Nếu thiết bị Bluetooth vừa bị gỡ khỏi hệ thống lúc đang kết nối
+        // If a Bluetooth device was just removed from the system while connected
         let removed_keys: Vec<String> = self
             .bluetooth_states
             .iter()
@@ -343,7 +343,7 @@ impl DeviceChangeTracker {
             return None;
         }
         let key = format!("AUDIO:{}", clean.to_ascii_lowercase());
-        // Nếu có một thiết bị vật lý USB/Headphones cùng tên vừa được PnP phát trong 1s qua -> bỏ qua để tránh đúp.
+        // If a physical USB/Headphones device with the same name fired via PnP within 1s, skip to avoid duplicates.
         let dup_pnp = self.recent_emits.iter().any(|(k, (c, at))| {
             *c == connected
                 && now.saturating_duration_since(*at) < DEBOUNCE_WINDOW
@@ -818,7 +818,7 @@ pub fn is_ignored_device_instance(instance_upper: &str) -> bool {
     if ignored_prefixes.iter().any(|p| instance_upper.starts_with(p)) {
         return true;
     }
-    // Bỏ qua Bluetooth protocol transport phụ; giữ BTHENUM\DEV_* và BTHLE\DEV_*.
+    // Skip auxiliary Bluetooth protocol transports; keep BTHENUM\DEV_* and BTHLE\DEV_*.
     is_bluetooth_instance(instance_upper)
         && !instance_upper.starts_with("BTHENUM\\DEV_")
         && !instance_upper.starts_with("BTHLE\\DEV_")
@@ -965,7 +965,7 @@ mod tests {
         );
         assert!(dup.is_none());
 
-        // Bỏ qua sự kiện Audio trùng tên ngay sau khi PnP đã phát.
+        // Suppress duplicate Audio event right after a matching PnP notification.
         let audio_dup = tracker.handle_audio_endpoint_change(
             String::from("Chuột Logitech"),
             true,
@@ -974,7 +974,7 @@ mod tests {
         );
         assert!(audio_dup.is_none());
 
-        // Đủ quá cửa sổ debounce hoặc khác chiều rút ra -> phát bình thường.
+        // Past debounce window or opposite connect/disconnect direction -> emit normally.
         let unplug = tracker.emit_debounced(
             String::from("{C1}"),
             meta,

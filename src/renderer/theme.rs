@@ -214,7 +214,7 @@ pub(super) fn boost_accent_for_readability(rgb: [f32; 3]) -> [f32; 3] {
         let avg = (rgb[0] + rgb[1] + rgb[2]) * scale / 3.0;
         (avg + (scaled - avg) * 1.25).clamp(0.08, 1.0)
     };
-    // Pha nhẹ ánh sáng trắng (~34%) để thanh timeline và nhãn nguồn phát nổi bật trên nền màu đậm.
+    // Blend ~34% white lift so the timeline bar and source label stand out over dark backgrounds.
     let vr = vivid(rgb[0]);
     let vg = vivid(rgb[1]);
     let vb = vivid(rgb[2]);

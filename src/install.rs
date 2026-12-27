@@ -490,7 +490,7 @@ pub fn stop_running_instance_and_wait() {
         thread::sleep(Duration::from_millis(100));
     }
 
-    // Nếu tiến trình cũ treo hoặc mất cửa sổ mà vẫn giữ khóa tệp/mutex -> kết thúc cưỡng bức để cài đè không lỗi.
+    // If an old instance is hung or windowless while holding the file/mutex lock, terminate it so overwrite succeeds.
     for pid in find_other_running_app_pids() {
         if let Ok(proc_handle) =
             unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }
@@ -577,7 +577,7 @@ pub fn install_to_dir(
 }
 
 pub fn launch_installed_app(exe_path: &Path) -> Result<(), String> {
-    // Khởi chạy qua explorer.exe để luôn giữ mức Medium IL (0x2000), bảo đảm OLE Drag-Drop hoạt động.
+    // Launch via explorer.exe to preserve Medium IL (0x2000), ensuring OLE Drag-Drop works.
     if Command::new("explorer.exe").arg(exe_path).spawn().is_ok() {
         return Ok(());
     }

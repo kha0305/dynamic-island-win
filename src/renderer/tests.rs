@@ -485,16 +485,16 @@ fn winrt_glass_backdrop_initializes_and_renders() {
 
 #[test]
 fn artwork_aura_and_accent_match_video_colors() {
-    // Nửa trái đỏ ấm, nửa phải xanh lam -> lưới màu và điểm nhấn phải giữ đúng tương quan màu.
+    // Warm red left half, blue right half -> color grid and accent must preserve spatial color correlation.
     let w = 16_usize;
     let h = 10_usize;
     let mut bgra = Vec::with_capacity(w * h * 4);
     for _y in 0..h {
         for x in 0..w {
             if x < w / 2 {
-                bgra.extend_from_slice(&[28, 45, 220, 255]); // Đỏ ấm (BGR)
+                bgra.extend_from_slice(&[28, 45, 220, 255]); // Warm red (BGR)
             } else {
-                bgra.extend_from_slice(&[215, 130, 30, 255]); // Xanh dương (BGR)
+                bgra.extend_from_slice(&[215, 130, 30, 255]); // Blue (BGR)
             }
         }
     }
@@ -505,7 +505,7 @@ fn artwork_aura_and_accent_match_video_colors() {
     };
     let (aura, aw, ah) = build_ambient_aura_bgra(&art);
     assert_eq!((aw, ah), (16, 10));
-    // Cột trái ưu tiên đỏ (R > B), cột phải ưu tiên xanh (B > R).
+    // Left column favors red (R > B), right column favors blue (B > R).
     let left_idx = (5 * 16 + 1) * 4;
     let right_idx = (5 * 16 + 14) * 4;
     assert!(aura[left_idx + 2] > aura[left_idx]);
@@ -686,7 +686,7 @@ fn smoked_glass_preserves_translucency_and_contrast_over_white() {
         let g_p = buf[off + 1] as f32 / 255.0;
         let r_p = buf[off + 2] as f32 / 255.0;
         let a = buf[off + 3] as f32 / 255.0;
-        // Hòa trộn PREMULTIPLIED lên nền trắng thuần (1.0, 1.0, 1.0)
+        // Premultiplied alpha composite over pure white (1.0, 1.0, 1.0)
         (r_p + (1.0 - a), g_p + (1.0 - a), b_p + (1.0 - a), a)
     };
 
@@ -942,7 +942,7 @@ fn theme_crop_focus_and_zoom_math_respects_bounds() {
     assert_eq!(nx, Some(0));
     assert_eq!(ny, Some(100));
 
-    // Thu nhỏ (< 100%) mở rộng khung cắt giữ đúng tỉ lệ thay vì kéo dãn ảnh.
+    // Zooming out (< 100%) expands the crop rect while preserving aspect ratio instead of stretching.
     let layout_out = super::theme::compute_crop_box_layout(
         (1600, 900),
         424.0,

@@ -150,7 +150,7 @@ pub fn install_custom_theme_from_path(src: &Path) -> Option<CustomThemeAssets> {
     let dest = data_dir.join(local_name);
     fs::copy(src, &dest).ok()?;
 
-    // Chỉ nạp từ bản sao đã nằm trong thư mục dữ liệu của ứng dụng, không giữ đường dẫn gốc.
+    // Load only from the internal copy in app data; never retain the original source path.
     let loaded = load_custom_theme_assets(local_name);
     if loaded.is_none() {
         let _ = fs::remove_file(&dest);
@@ -362,7 +362,7 @@ mod tests {
         let _ = fs::create_dir_all(&src_dir);
         let src_file = src_dir.join("external_wallpaper_pic.png");
 
-        // Tạo ảnh PNG 4x4 tối giản hợp lệ bằng WIC.
+        // Generate a minimal valid 4x4 PNG using WIC.
         {
             let wic: IWICImagingFactory =
                 unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
@@ -401,7 +401,7 @@ mod tests {
         assert!(!assets.file_name.contains('\\'));
         assert!(!assets.file_name.contains("external_wallpaper_pic"));
 
-        // Xóa ảnh nguồn ban đầu, ảnh theme đã copy vào data dir vẫn tải được bình thường.
+        // After deleting the original source image, the copied theme image in app data still loads normally.
         let _ = fs::remove_file(&src_file);
         let _ = fs::remove_dir_all(&src_dir);
         let reloaded = load_custom_theme_assets(&assets.file_name).expect("reload local copy");

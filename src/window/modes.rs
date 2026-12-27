@@ -161,7 +161,7 @@ impl WindowController {
         if next != self.fullscreen_active {
             self.fullscreen_active = next;
             if next {
-                // Ẩn ngay khi vào Fullscreen để không đè khung hình lên game hoặc video.
+                // Hide immediately on Fullscreen entry so the pill never overlays games or fullscreen video.
                 let need_release = self.reset_pointer_and_drag_state();
                 self.clear_hud_state_quiet();
                 self.clear_app_notifications_quiet();
@@ -237,7 +237,7 @@ impl WindowController {
         }
 
         if !was_animating && self.animator.is_animating() {
-            // Vẽ ngay khung hình chuyển động đầu tiên thay vì chờ nhịp thread nền tiếp theo.
+            // Render the first animation frame immediately instead of waiting for the next background ticker beat.
             let _ = self.animator.step(Instant::now());
             self.render_current_frame();
         } else if !self.animator.is_animating() || self.vsync.is_none() || mode == IslandMode::Hidden {

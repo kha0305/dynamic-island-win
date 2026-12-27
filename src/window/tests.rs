@@ -265,7 +265,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             pt
         };
 
-        // 1. Cuộn lên +120 tại tâm dải Slim -> tăng lên 53% (+3%) và bung HUD Compact.
+        // 1. Scroll up +120 at Slim notch center -> increases volume to 53% (+3%) and pops Compact HUD.
         let slim_pill = get_controller_mut(hwnd).unwrap().animator.current_pill();
         let in_pill = pill_to_screen(slim_pill.left + slim_pill.width * 0.5, slim_pill.top + 8.0);
         unsafe {
@@ -283,7 +283,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_eq!(ctrl.current_effective_mode(), IslandMode::Compact);
         }
 
-        // 2. Cuộn ngoài viên thuốc -> không đổi âm lượng.
+        // 2. Scroll outside the pill -> must not change volume.
         let out_pill = pill_to_screen(slim_pill.left - 80.0, slim_pill.top + 8.0);
         unsafe {
             window_proc(
@@ -295,7 +295,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert!((get_controller_mut(hwnd).unwrap().volume_snapshot.level - 0.53).abs() < 1e-4);
 
-        // 3. Ctrl + Wheel và Shift + Wheel không bị chặn làm chỉnh âm lượng.
+        // 3. Ctrl + Wheel and Shift + Wheel must not be hijacked as volume scroll.
         unsafe {
             window_proc(
                 hwnd,
@@ -312,7 +312,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert!((get_controller_mut(hwnd).unwrap().volume_snapshot.level - 0.53).abs() < 1e-4);
 
-        // 4. Touchpad cuộn mịn +15 x 3 -> 54%; +30 rồi WM_MOUSELEAVE xóa tích lũy.
+        // 4. Smooth touchpad +15 x 3 -> 54%; +30 followed by WM_MOUSELEAVE clears remainder.
         unsafe {
             for _ in 0..3 {
                 window_proc(
@@ -342,7 +342,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert!((get_controller_mut(hwnd).unwrap().volume_snapshot.level - 0.54).abs() < 1e-4);
 
-        // 5. Kéo thanh SeekVolume trên HUD bằng SetCapture/ReleaseCapture.
+        // 5. Drag SeekVolume bar on HUD via SetCapture/ReleaseCapture.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.animator = IslandAnimator::new(IslandMode::Compact);
@@ -370,7 +370,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.volume_snapshot.level > 0.72 && ctrl.volume_snapshot.level < 0.88);
         }
 
-        // 6. Tắt setting Cuộn chỉnh loa -> cuộn chuột không đổi âm lượng nữa (không chạm config.ini thật).
+        // 6. Disable wheel-volume setting -> scrolling stops changing volume (without touching real config.ini).
         let prev_lvl = get_controller_mut(hwnd).unwrap().volume_snapshot.level;
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
@@ -389,7 +389,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert!((get_controller_mut(hwnd).unwrap().volume_snapshot.level - prev_lvl).abs() < 1e-4);
 
-        // 7. Khi đang ở Expanded hoặc AudioDevices, bật hud_wheel_enabled lại nhưng không cho HUD nhảy đè.
+        // 7. While in Expanded or AudioDevices, re-enable hud_wheel_enabled without letting HUD override.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.hud_wheel_enabled = true;
@@ -406,8 +406,8 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.active_hud.is_none());
         }
 
-        // 8. Trong AudioDevices: bấm trượt từ nút Quay lại sang khoảng trống không làm đóng nhầm,
-        //    và bấm Mở AudioDevices -> Quay lại phải trở về đúng chế độ nguồn.
+        // 8. In AudioDevices: dragging off Back button onto blank space must not collapse accidentally,
+        //    and opening AudioDevices -> Back must restore the exact source mode.
         let dev_pill = {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.requested_mode = IslandMode::Expanded;
@@ -436,7 +436,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_eq!(ctrl.current_effective_mode(), IslandMode::Expanded);
         }
 
-        // 9. Khi đang Slim và di chuột vào vùng đệm ngoài viên thuốc thật -> không bung nhầm lên Compact.
+        // 9. Moving cursor into outer padding of Slim notch must not falsely expand to Compact.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.requested_mode = IslandMode::Slim;
@@ -450,7 +450,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
         }
         assert_eq!(get_controller_mut(hwnd).unwrap().requested_mode, IslandMode::Slim);
 
-        // 10. Khi đang giữ mouse_tracked=true ở Slim + HUD hết hạn -> giữ Compact chứ không tụt hẫng dưới con trỏ.
+        // 10. With mouse_tracked=true in Slim + HUD expired -> keep Compact instead of collapsing under cursor.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.mouse_tracked = true;
@@ -460,8 +460,8 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 show_device_name: false,
             });
             ctrl.mouse_tracked = true;
-            // Giả lập chuột thực sự ở ngoài (cửa sổ test đang ẩn nên is_cursor_actually_over_pill=false):
-            // test nhánh clear_hud khi mouse_tracked=false phải thu về Slim.
+            // Simulate cursor actually outside (test window is hidden so is_cursor_actually_over_pill=false):
+            // verify clear_hud with mouse_tracked=false collapses back to Slim.
             ctrl.clear_hud();
             assert_eq!(ctrl.requested_mode, IslandMode::Slim);
 
@@ -471,7 +471,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.pressed_action.is_none());
         }
 
-        // 11. Mở AudioDevices từ Expanded, cuộn danh sách > 5 thiết bị, chọn thiết bị tại chỗ và click khoảng trống không tự đóng.
+        // 11. Open AudioDevices from Expanded, scroll > 5 devices, switch device in place, blank click does not close.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.audio_devices = (0..7)
@@ -540,7 +540,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             IslandMode::AudioDevices
         );
 
-        // 12. Thẻ thông báo Liquid Glass (Notice) thay MessageBoxW: checking -> up-to-date -> dismiss, update available -> để sau, lỗi -> đóng.
+        // 12. Liquid Glass Notice card replacing MessageBoxW: checking -> up-to-date -> dismiss, update available -> later, error -> close.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.requested_mode = IslandMode::Compact;
@@ -607,7 +607,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.active_notice.is_none());
         }
 
-        // 13. Khi đã tắt Thu gọn sau 4s (và tắt Tự ẩn khi rảnh), tuyệt đối không tự co về Slim dù không có nhạc.
+        // 13. With 4s auto-collapse and auto-hide-when-idle disabled, never collapse to Slim even without media.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.notch_collapse_after_4s = false;
@@ -628,7 +628,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_eq!(ctrl.requested_mode, IslandMode::Compact);
         }
 
-        // 14. File Shelf: mở khay cạnh phải, tick chọn mới hiện Delete All, và xóa khay giữ nguyên tệp gốc trên đĩa.
+        // 14. File Shelf: open on right side, Delete All appears only after checking items, and removing preserves disk files.
         {
             let tmp_dir = std::env::temp_dir().join(format!("wdi_win_shelf_{}", std::process::id()));
             let _ = std::fs::create_dir_all(&tmp_dir);
@@ -672,7 +672,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 "Khong duoc co hitbox Delete All khi chua tick muc nao"
             );
 
-            // Click tickbox đầu tiên (WM_LBUTTONDOWN/UP nhận tọa độ client).
+            // Click first tickbox (WM_LBUTTONDOWN/UP receive client coordinates).
             let tick0 = shelf_hbs
                 .iter()
                 .find(|hb| hb.action == UiAction::ShelfToggleSelect(0))
@@ -706,7 +706,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(f1.exists());
             assert!(f2.exists());
 
-            // 15. Kiểm tra WM_NCHITTEST + vùng cầu nối khi kéo (WM_APP_SHELF_HOVER) + trễ DragLeave và tách kéo ra khỏi &mut borrow.
+            // 15. Verify WM_NCHITTEST + drag bridge zone (WM_APP_SHELF_HOVER) + DragLeave grace + drag-out outside `&mut` borrow.
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.shelf.open = false;
@@ -760,7 +760,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_eq!(nc_in.0, HTCLIENT as isize);
             assert_eq!(nc_gap.0, HTTRANSPARENT as isize);
 
-            // Mở khay với 1 tệp và xác nhận handle_mouse_move trả về đường dẫn kéo ra ngoài borrow.
+            // Open shelf with 1 file and verify handle_mouse_move returns drag paths outside borrow.
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.shelf.open = true;
@@ -793,7 +793,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 assert!(ctrl.shelf_drag_candidate.is_none());
             }
 
-            // 16. Bấm thanh tiêu đề phía trên của Khay tệp và Cài đặt để thu gọn/quay lại nhanh (vẫn giữ nút gốc).
+            // 16. Clicking top header bar of File Shelf and Settings collapses/returns quickly (while keeping original button).
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.shelf.open = true;
@@ -830,7 +830,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 "Bam thanh tieu de AudioDevices phai quay lai nhanh"
             );
 
-            // 17. Chặn mở khay khi đang ẩn; tự thoát AudioDevices nhận thả tệp; bật/tắt Thu gọn sau 4s vẫn kéo thả mượt; và hẹn thu gọn sau drag-out.
+            // 17. Block shelf when hidden; exit AudioDevices on file drop; smooth drag with/without 4s collapse; schedule collapse after drag-out.
             {
                 let ctrl = get_controller_mut(hwnd).unwrap();
                 ctrl.config.visible = false;
@@ -867,7 +867,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 assert_eq!(ctrl.shelf.items.len(), before_count + 1);
                 assert!(ctrl.shelf.open);
 
-                // Bật Gọn mép -> Slim: mép trên khay mở khớp dock (2.0 DIP), timer không co đảo khi đang kéo, tắt Gọn mép vẫn kéo thả sạch.
+                // Enable 4s collapse -> Slim: shelf top aligns with dock (2.0 DIP), timer never flips during drag, works when disabled too.
                 ctrl.shelf.open = false;
                 ctrl.execute_ui_action(UiAction::ToggleNotchCollapse);
                 let slim_pill = IslandAnimator::new(IslandMode::Slim).current_pill();
@@ -905,7 +905,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 ctrl.requested_mode = IslandMode::Compact;
                 ctrl.animator = IslandAnimator::new(IslandMode::Compact);
 
-                // Kéo ra ngoài khi đang Expanded -> kết thúc bên ngoài phải lên lịch TIMER_AUTO_COLLAPSE_ID.
+                // Drag out while Expanded -> ending outside must schedule TIMER_AUTO_COLLAPSE_ID.
                 ctrl.config.notch_collapse_after_4s = true;
                 ctrl.config.auto_hide_when_idle = false;
                 ctrl.media_state = MediaDisplayState {
@@ -932,7 +932,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             let _ = std::fs::remove_dir(&tmp_dir);
         }
 
-        // 18. Bấm icon thiết bị âm thanh trên Compact mở nhanh AudioDevices; HUD thiết bị Bluetooth & bật/tắt; AntiExpanded & DismissAnti.
+        // 18. Clicking audio device icon on Compact opens AudioDevices; Bluetooth device HUD & toggle; AntiExpanded & DismissAnti.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.visible = true;
@@ -1032,7 +1032,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(ctrl.anti_display_snapshot().is_none());
         }
 
-        // 19. Mở 2 Anti đồng thời: chính ở giữa, phụ bên trái; bấm viên trái mở AntiExpanded đúng phiên phụ & xuyên chuột khoảng trống.
+        // 19. Open 2 Anti sessions simultaneously: primary center, secondary left; clicking left pill opens secondary AntiExpanded & click-through gap.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.dismissed_anti_keys.clear();
@@ -1119,7 +1119,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             );
         }
 
-        // 20. Thông báo xếp chồng tự bung 4s, bấm xem cái sau, bấm X trượt cái kế tiếp, hết thì thu gọn.
+        // 20. Stacked notifications auto-expand 4s, click advances to next, X dismisses and slides next in, collapses when empty.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.requested_mode = IslandMode::Slim;
@@ -1158,7 +1158,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert_ne!(ctrl.current_effective_mode(), IslandMode::AppNotification);
         }
 
-        // 21. Cửa sổ Cài đặt độc lập: mở mặc định vừa đủ (không maximize), chuyển tab Theme + Preview đa dạng, kéo thanh trượt, đặt lại cắt ảnh & tab Cập nhật.
+        // 21. Detached Settings window: opens sized comfortably (not maximized), Theme tab + multi-preview, slider drag, crop reset & Updates tab.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.open_settings_window();
@@ -1194,7 +1194,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
                 .expect("dark overlay track");
             let dpi = ctrl.settings_dpi_scale;
             let blur_x = ((blur_track.left + blur_track.width() * 0.5) * dpi).round() as i32;
-            // Bấm lệch lên phía trên đường rãnh 5 DIP (vẫn nằm trong chiều cao thẻ) vẫn phải kéo được thanh trượt.
+            // Clicking 5 DIP above the slider track (still inside the card height) must still grab the slider.
             let blur_y = ((blur_track.top - 5.0) * dpi).round() as i32;
             let dark_x = ((dark_track.left + dark_track.width() * 0.8) * dpi).round() as i32;
             let dark_y = ((dark_track.top - 5.0) * dpi).round() as i32;
@@ -1243,7 +1243,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             assert!(!ctrl.renderer.has_settings_host());
         }
 
-        // 23. Kiểm thử các tùy chọn Khay tệp (tự ẩn khi trống, vị trí Trái/Phải, nhấp đúp mở, tự đóng/dọn sau drag-out).
+        // 23. Verify File Shelf options (auto-hide when empty, Left/Right placement, double-click open, auto-close/clear after drag-out).
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.config.visible = true;
@@ -1321,7 +1321,7 @@ fn mouse_wheel_screen_coords_delta_settings_and_drag_integration() {
             let _ = std::fs::remove_dir(&tmp_dir);
         }
 
-        // 24. Thoát ứng dụng từ cửa sổ Cài đặt không giải phóng WindowController khi vẫn đang giữ `&mut`.
+        // 24. Exiting from the detached Settings window must never free WindowController while `&mut` is held.
         {
             let ctrl = get_controller_mut(hwnd).unwrap();
             ctrl.open_settings_window();

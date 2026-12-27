@@ -601,14 +601,14 @@ mod tests {
     #[test]
     fn fullscreen_rect_detection_handles_maximized_and_multi_monitor() {
         let primary = (0, 0, 1920, 1080);
-        // Cửa sổ Maximize bình thường chừa thanh Taskbar 48px bên dưới -> KHÔNG phải fullscreen.
+        // Normal maximized window leaving a 48px Taskbar at bottom -> NOT fullscreen.
         assert!(!is_rect_fullscreen((-8, -8, 1928, 1040), primary));
-        // Cửa sổ Fullscreen borderless hoặc video fullscreen -> LÀ fullscreen.
+        // Borderless fullscreen window or fullscreen video -> IS fullscreen.
         assert!(is_rect_fullscreen((0, 0, 1920, 1080), primary));
         assert!(is_rect_fullscreen((-1, -1, 1921, 1081), primary));
-        // Cửa sổ Fullscreen trên màn hình phụ bên trái -> KHÔNG ẩn màn hình chính.
+        // Fullscreen window on left secondary monitor -> does NOT hide primary monitor.
         assert!(!is_rect_fullscreen((-1920, 0, 0, 1080), primary));
-        // Cửa sổ có kích thước 0 -> KHÔNG phải fullscreen.
+        // Zero-sized window -> NOT fullscreen.
         assert!(!is_rect_fullscreen((0, 0, 0, 0), primary));
     }
 

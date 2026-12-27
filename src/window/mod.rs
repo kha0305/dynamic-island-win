@@ -634,7 +634,7 @@ impl WindowController {
 
     pub(super) fn shutdown_and_destroy(&mut self) {
         self.release_resources();
-        // Hoãn DestroyWindow sang thông điệp WM_CLOSE để không giải phóng Box<WindowController> khi vẫn đang giữ `&mut`.
+        // Defer DestroyWindow via WM_CLOSE so Box<WindowController> is never freed while `&mut` is still held.
         if unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_err() {
             unsafe { PostQuitMessage(0) };
         }
@@ -926,7 +926,7 @@ unsafe extern "system" fn window_proc(
             let drag_out_paths =
                 get_controller_mut(hwnd).and_then(|ctrl| ctrl.handle_mouse_move(lparam));
             if let Some(paths) = drag_out_paths {
-                // Giải phóng capture và chạy vòng lặp modal DoDragDrop ngoài borrow `&mut WindowController`.
+                // Release capture and run modal DoDragDrop outside `&mut WindowController` borrow.
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -975,7 +975,7 @@ unsafe extern "system" fn window_proc(
                 }
             }
             if outcome.open_theme_picker {
-                // Chạy hộp thoại modal IFileOpenDialog ngoài borrow `&mut WindowController`.
+                // Run modal IFileOpenDialog outside `&mut WindowController` borrow.
                 let picked = pick_theme_image_dialog(hwnd);
                 if let Some(ctrl) = get_controller_mut(hwnd) {
                     ctrl.apply_picked_theme_path(picked);

@@ -826,7 +826,7 @@ impl IslandRenderer {
                 let mut offset = POINT::default();
                 let draw_ctx: ID2D1DeviceContext =
                     unsafe { surface_interop.BeginDraw(None, &mut offset) }?;
-                // Giữ baseline 96 DPI và phóng đại tường minh qua ma trận world để không bao giờ bị rơi về 1x trên màn hình HiDPI.
+                // Keep 96 DPI baseline and scale explicitly via the world transform so HiDPI monitors never fall back to 1x.
                 let canvas = DrawCanvas {
                     ctx: &draw_ctx,
                     scale,
@@ -1097,7 +1097,7 @@ impl IslandRenderer {
                     opacity * 0.96,
                 );
 
-                // Lớp kính đọc chữ nhẹ + lớp phủ tối theo tỷ lệ người dùng chỉnh (0%..100%).
+                // Light text readability glaze + user-configured dark overlay (0%..100%).
                 self.brushes.glass_fill.SetStartPoint(start);
                 self.brushes.glass_fill.SetEndPoint(end);
                 self.brushes.glass_fill.SetOpacity(opacity * 0.28);
@@ -1110,7 +1110,7 @@ impl IslandRenderer {
                     canvas.ctx.FillRoundedRectangle(&fill_rounded, &self.brushes.bg);
                 }
             } else if has_video_aura && let Some(aura_brush) = &self.artwork_aura_brush {
-                // Giữ lớp nền khói tối đủ đầm (~0.48-0.56) dưới aura để nền trắng không tẩy nhạt màu video.
+                // Keep smoked dark base (~0.48-0.56) under aura so white backgrounds do not wash out video colors.
                 self.brushes.glass_fill.SetStartPoint(start);
                 self.brushes.glass_fill.SetEndPoint(end);
                 self.brushes.glass_fill.SetOpacity(opacity * 0.78);
@@ -1124,7 +1124,7 @@ impl IslandRenderer {
                 aura_brush.SetOpacity(opacity * 0.54);
                 canvas.ctx.FillRoundedRectangle(&fill_rounded, aura_brush);
             } else {
-                // Giữ độ đầm kính khói tối đầy đủ khi không có aura (Settings/Slim/chờ) để tránh lóa trên nền trắng.
+                // Preserve full smoked-glass density without aura (Settings/Slim/idle) to prevent glare over white backgrounds.
                 self.brushes.glass_fill.SetStartPoint(start);
                 self.brushes.glass_fill.SetEndPoint(end);
                 self.brushes.glass_fill.SetOpacity(opacity);
@@ -1335,7 +1335,7 @@ impl IslandRenderer {
 
             unsafe {
                 canvas.ctx.PushLayer(&layer_params, &self.clip_layer);
-                // Giải phóng refcount ManuallyDrop ngay sau PushLayer để không rò rỉ đối tượng COM.
+                // Release ManuallyDrop COM refcount immediately after PushLayer to avoid leaks.
                 ManuallyDrop::drop(&mut layer_params.geometricMask);
                 ManuallyDrop::drop(&mut layer_params.opacityBrush);
             }

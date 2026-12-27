@@ -38,7 +38,7 @@ impl WindowController {
             if track_changed
                 && matches!(self.requested_mode, IslandMode::Slim | IslandMode::Compact)
             {
-                // Bung Compact 4 giây khi có nhạc mới / đổi bài để nhìn tên bài rồi thu về dải Notch.
+                // Expand to Compact for 4s on new track/change to show title before collapsing back to Notch.
                 self.requested_mode = IslandMode::Compact;
                 if self.config.notch_collapse_after_4s && !self.mouse_tracked {
                     self.schedule_compact_to_notch();
@@ -401,7 +401,7 @@ impl WindowController {
             self.sync_pointer_presence();
             self.hovered_action = None;
             if self.mouse_tracked {
-                // Chuột đang nằm trên viên thuốc khi HUD tắt: giữ Compact để không tụt hẫng dưới con trỏ.
+                // Cursor is over the pill when HUD expires: hold Compact so it does not drop out under the cursor.
                 if self.requested_mode == IslandMode::Slim {
                     self.requested_mode = IslandMode::Compact;
                 }
@@ -444,7 +444,7 @@ impl WindowController {
         if self.dragging_volume {
             self.cancel_hud_expire();
         } else {
-            // Luôn đặt hạn để HUD tự thu về nhạc khi người dùng ngừng thao tác dù con trỏ đứng yên trên pill.
+            // Always arm expiration so HUD returns to media once user stops interacting even if cursor stays on pill.
             self.schedule_hud_expire_ms(delay_ms);
         }
         self.apply_target_and_render();

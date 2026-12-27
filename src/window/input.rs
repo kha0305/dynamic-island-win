@@ -817,7 +817,7 @@ impl WindowController {
                 }
                 self.execute_ui_action(pressed);
             }
-            // Nếu bấm vào một nút nhưng nhả chuột trượt ra ngoài nút -> bỏ qua, không thu gọn nhầm.
+            // If a button was pressed but released outside its bounds, ignore instead of collapsing accidentally.
             return LeftUpOutcome::none();
         }
 

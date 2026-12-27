@@ -95,7 +95,7 @@ fn acquire_or_recover_instance(post_update: bool) -> windows::core::Result<Optio
     if wake_existing_instance() {
         return Ok(None);
     }
-    // Chờ ngắn phòng trường hợp một phiên vừa mở đang dựng cửa sổ.
+    // Brief wait in case a freshly launched instance is still creating its window.
     for _ in 0..6 {
         std::thread::sleep(Duration::from_millis(150));
         if let Some(guard) = acquire_single_instance_named(INSTANCE_MUTEX_NAME)? {

@@ -7,7 +7,7 @@ impl IslandRenderer {
         let cy = p.top + p.height * 0.5;
 
         if !input.media.has_session {
-            // Chế độ chờ tối giản chuẩn Notch: chấm trạng thái dịu nhẹ + vạch định vị tâm siêu mảnh.
+            // Minimal idle notch mode: subtle status dot + ultra-thin center indicator bar.
             let dot = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: p.left + 11.0,

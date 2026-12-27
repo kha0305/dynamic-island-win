@@ -868,6 +868,22 @@ Tài liệu theo dõi tiến độ kỹ thuật, các quyết định thiết k�
 
 ---
 
+### Mục #058 — Sửa lỗi `0xc0000374` `DirWatch` (`Lỗi #037`), chuẩn hóa 100% chú thích mã nguồn sang tiếng Anh & thiết kế lại README song ngữ (`README.md` / `README.vi.md`)
+- **Thời gian thực hiện:** 2026-12-28T01:38:00+07:00
+- **Phạm vi công việc:** Vá lỗi `STATUS_HEAP_CORRUPTION` (`0xc0000374`) phát hiện từ Windows Event Viewer ngày `08/12/2026`, chuyển toàn bộ `141` dòng chú thích tiếng Việt trong `32` tệp Rust sang tiếng Anh, dọn cảnh báo `homepage` trùng `repository` trong `Cargo.toml`, và thiết kế lại cặp `README.md` (English) <-> `README.vi.md` (Tiếng Việt) gọn gàng có nút chuyển ngôn ngữ ở đầu trang.
+- **Các tệp đã tạo/cập nhật:**
+  - [src/anti.rs](src/anti.rs) & [src/notifications.rs](src/notifications.rs): Đưa `buf` và `OVERLAPPED` của `DirWatch` vào `Box<DirWatchIo>` cố định địa chỉ trên heap, thêm `impl Drop for DirWatch` gọi `CancelIoEx(self.dir_handle, None)` + `GetOverlappedResult(..., true)`, reset `OVERLAPPED` trong `arm()`, kẹp kiểm tra biên `FileNameLength` bằng `offset_of!`, và bổ sung unit test `dir_watch_drop_cancels_pending_io_and_clamps_filename_bounds`.
+  - Toàn bộ `32` tệp trong `src/`: Chuyển `141/141` chú thích tiếng Việt sang tiếng Anh (`RemainingViComments = 0`).
+  - [Cargo.toml](Cargo.toml): Xóa trường `homepage` trùng `repository` để hết cảnh báo manifest.
+  - [README.md](README.md) & [README.vi.md](README.vi.md): Thiết kế lại gọn gàng, dạng bảng dễ đọc, có liên kết chuyển đổi qua lại giữa tiếng Anh và tiếng Việt ở đầu trang.
+  - [SO_TAY_KIEM_TRA_BUG.md](SO_TAY_KIEM_TRA_BUG.md): Ghi nhận `Lỗi #037`.
+- **Kiểm chứng thực tế:**
+  - `RemainingViComments = 0`, `EMOJI_HITS = 0`.
+  - `cargo clippy --locked --all-targets -- -D warnings`: Đạt sạch (`0` cảnh báo).
+  - `cargo test --locked`: **64/64** (`win-dynamic-island`, `0.86s`) + **1/1** (`win-dynamic-island-setup`, `0.01s`) đạt `100%`.
+
+---
+
 ## Chốt bàn giao cuối phiên (Session Handoff)
 - **Trạng thái hiện tại:** Bản phát hành ổn định trên máy và GitHub vẫn là **`v0.4.1`**. Đã hoàn tất rà soát UI/UX theo skill `apple-design` và soạn xong [specs/apple-hig-polish/spec.md](specs/apple-hig-polish/spec.md) cùng [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md) ở **Phase 4 (chờ duyệt để triển khai)**.
 - **Việc tiếp theo (phiên mai):** Xác nhận duyệt (hoặc chỉnh sửa) [specs/apple-hig-polish/plan.md](specs/apple-hig-polish/plan.md) -> tách `specs/apple-hig-polish/tasks.md` (Phase 5) -> triển khai cuốn chiếu 5 bước (Phase 6) và kiểm chứng phát hành `v0.4.2`.

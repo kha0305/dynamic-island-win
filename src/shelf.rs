@@ -116,7 +116,7 @@ impl ShelfState {
         }
     }
 
-    /// Chỉ xóa các mục đã được đánh dấu khỏi danh sách tạm trên khay; không bao giờ xóa tệp gốc trên đĩa.
+    /// Removes only checked entries from the temporary shelf list; never deletes source files on disk.
     pub fn delete_selected_from_shelf(&mut self) -> usize {
         if !self.has_any_selected() {
             return 0;
@@ -183,7 +183,7 @@ impl ShelfState {
             .collect()
     }
 
-    /// Chỉ xóa các đường dẫn đã kéo ra khỏi khay tạm; không xóa tệp gốc trên đĩa.
+    /// Removes only dragged-out paths from the temporary shelf; never deletes source files on disk.
     pub fn remove_paths(&mut self, paths: &[PathBuf]) -> usize {
         if paths.is_empty() || self.items.is_empty() {
             return 0;
@@ -198,7 +198,7 @@ impl ShelfState {
         removed
     }
 
-    /// Làm rỗng danh sách trên khay tạm; giữ nguyên toàn bộ tệp gốc trên đĩa.
+    /// Clears the temporary shelf list while leaving all source files intact on disk.
     pub fn clear_all_from_shelf(&mut self) -> bool {
         if self.items.is_empty() {
             return false;
@@ -930,15 +930,15 @@ mod tests {
 
         let mut shelf = ShelfState::default();
         assert_eq!(shelf.add_paths(&[p1.clone(), p2.clone()]), 2);
-        // Thêm trùng không làm tăng danh sách.
+        // Adding duplicates must not grow the list.
         assert_eq!(shelf.add_paths(std::slice::from_ref(&p1)), 0);
         assert_eq!(shelf.items.len(), 2);
 
-        // Chưa tick ô nào -> Delete All phải ẩn.
+        // With nothing checked, Delete All must stay hidden.
         assert!(!shelf.has_any_selected());
         assert_eq!(shelf.selected_count(), 0);
 
-        // Tick 1 mục -> Delete All hiện ra; bấm xóa chỉ bỏ mục khỏi khay, tệp gốc trên đĩa vẫn còn nguyên.
+        // Checking 1 item reveals Delete All; deleting only removes it from the shelf while keeping the disk file intact.
         shelf.toggle_select(0);
         assert!(shelf.has_any_selected());
         assert_eq!(shelf.selected_count(), 1);
@@ -948,7 +948,7 @@ mod tests {
         assert!(p1.exists(), "Original file must stay untouched on disk");
         assert!(p2.exists(), "Second file must stay untouched on disk");
 
-        // Tick Chọn tất cả -> xóa sạch danh sách tạm, tệp gốc vẫn tồn tại.
+        // Checking Select All clears the temporary list while preserving original disk files.
         shelf.toggle_select_all();
         assert!(shelf.all_selected());
         assert_eq!(shelf.delete_selected_from_shelf(), 1);
@@ -1018,11 +1018,11 @@ mod tests {
 
         assert_eq!(extracted, vec![p1.clone(), p2.clone()]);
 
-        // Kiểm tra EnumFormatEtc chỉ trả về cho DATADIR_GET (1), từ chối DATADIR_SET (2).
+        // Verify EnumFormatEtc succeeds for DATADIR_GET (1) and rejects DATADIR_SET (2).
         assert!(unsafe { data_obj.EnumFormatEtc(DATADIR_GET.0 as u32) }.is_ok());
         assert!(unsafe { data_obj.EnumFormatEtc(2) }.is_err());
 
-        // Kiểm tra IslandDropTarget::DragEnter + Drop nhận đúng đường dẫn và giữ bitmask effect.
+        // Verify IslandDropTarget::DragEnter + Drop captures paths and preserves the effect bitmask.
         let (tx, rx) = std::sync::mpsc::channel();
         let drop_target: IDropTarget = IslandDropTarget::new(HWND::default(), tx).into();
         let mut eff = DROPEFFECT_COPY | DROPEFFECT_MOVE;

@@ -6,7 +6,6 @@ default-run = "win-dynamic-island"
 description = "Thanh viên thuốc thông minh (Dynamic Island) gọn nhẹ cho Windows 11"
 license = "MIT"
 repository = "https://github.com/kha0305/dynamic-island-win"
-homepage = "https://github.com/kha0305/dynamic-island-win"
 
 [[bin]]
 name = "win-dynamic-island"

@@ -6,14 +6,14 @@ fn wheel_accumulator_handles_detents_touchpad_and_reversals() {
     assert_eq!(acc.push_delta(120), 3);
     assert_eq!(acc.push_delta(-240), -6);
 
-    // Touchpad cuộn mịn: nhiều gói nhỏ cộng dồn đủ 40 sinh 1 bước, rung tay -2 không xóa tích lũy.
+    // Smooth touchpad scroll: small deltas accumulating to 40 emit 1 step; -2 jitter keeps remainder.
     assert_eq!(acc.push_delta(15), 0);
     assert_eq!(acc.push_delta(15), 0);
     assert_eq!(acc.push_delta(-2), 0);
     assert_eq!(acc.push_delta(15), 1);
     assert_eq!(acc.push_delta(20), 0);
 
-    // Đảo chiều rõ ràng: phần dư cũ (+23) bị xóa sạch.
+    // Clear reversal: previous remainder (+23) is discarded.
     assert_eq!(acc.push_delta(-30), 0);
     assert_eq!(acc.push_delta(-15), -1);
 
@@ -34,7 +34,7 @@ fn volume_step_clamps_bounds_and_handles_bursts() {
 #[test]
 fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
     let mut tracker = PowerStateTracker::default();
-    // Lần đọc đầu tiên không pop HUD.
+    // Initial sample must not pop the HUD.
     assert!(
         tracker
             .evaluate_update(PowerSnapshot {
@@ -44,7 +44,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             })
             .is_none()
     );
-    // Tụt từng % bình thường không spam HUD.
+    // Normal 1% battery drop must not spam the HUD.
     assert!(
         tracker
             .evaluate_update(PowerSnapshot {
@@ -54,7 +54,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             })
             .is_none()
     );
-    // Cắm sạc -> pop HUD sạc.
+    // Plugging in charger -> pop charging HUD.
     assert_eq!(
         tracker.evaluate_update(PowerSnapshot {
             has_battery: true,
@@ -70,7 +70,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             false
         ))
     );
-    // Đang cắm sạc tăng % không spam.
+    // Charging percentage increase must not spam HUD.
     assert!(
         tracker
             .evaluate_update(PowerSnapshot {
@@ -80,7 +80,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             })
             .is_none()
     );
-    // Rút sạc -> pop HUD dùng pin.
+    // Unplugging charger -> pop battery HUD.
     assert_eq!(
         tracker.evaluate_update(PowerSnapshot {
             has_battery: true,
@@ -96,7 +96,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             false
         ))
     );
-    // Tụt xuống <= 15% lần đầu -> cảnh báo pin yếu.
+    // First drop to <= 15% -> emit low-battery warning.
     assert_eq!(
         tracker.evaluate_update(PowerSnapshot {
             has_battery: true,
@@ -112,7 +112,7 @@ fn power_tracker_alerts_only_on_ac_toggle_or_low_thresholds() {
             true
         ))
     );
-    // Tụt tiếp 14% -> không nhắc lại cho tới ngưỡng <= 7%.
+    // Further drop to 14% -> do not repeat until critical <= 7% threshold.
     assert!(
         tracker
             .evaluate_update(PowerSnapshot {

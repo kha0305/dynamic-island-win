@@ -37,7 +37,7 @@ pub const HUD_EXPIRE_DELAY_MS: u32 = 2_000;
 pub const WHEEL_STEP_DELTA: i32 = 40;
 pub const WHEEL_VOLUME_STEP: f32 = 0.01;
 
-/// Ngữ cảnh riêng giúp phân biệt thao tác từ chính app để không tự dội lặp HUD.
+/// Dedicated event context GUID to distinguish self-initiated volume edits and avoid HUD echo loops.
 const APP_VOLUME_EVENT_CONTEXT: GUID = GUID::from_u128(0x9a4b82e1_7f3c_4c68_b29d_317c8d6a5013);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub enum AudioCommand {
     Shutdown,
 }
 
-/// Tích lũy `WHEEL_DELTA` để hỗ trợ cả chuột nấc 120 và Precision Touchpad mịn (<120).
+/// Accumulates `WHEEL_DELTA` to support both notched 120-delta mice and fine-grained Precision Touchpads (<120).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WheelVolumeAccumulator {
     accum: i32,
@@ -112,7 +112,7 @@ impl WheelVolumeAccumulator {
         if d == 0 {
             return 0;
         }
-        // Không xóa tích lũy khi touchpad rung tay nhẹ (<8); chỉ xóa phần dư khi đảo chiều rõ ràng.
+        // Preserve remainder on tiny touchpad jitter (<8); only clear on a decisive direction reversal.
         if (self.accum > 0 && d <= -8) || (self.accum < 0 && d >= 8) {
             self.accum = 0;
         }

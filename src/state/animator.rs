@@ -113,7 +113,7 @@ impl SpringScalar {
         (self.target - self.value).abs() < 0.12 && self.velocity.abs() < 0.45
     }
 
-    /// Cập nhật lò xo tắt dần với bước con cố định để bảo toàn ổn định ở mọi tần số quét.
+    /// Advances the damped spring with fixed sub-steps for stability at any refresh rate.
     pub fn step(&mut self, dt_sec: f32, stiffness: f32, damping: f32) -> bool {
         let clamped_dt = dt_sec.clamp(0.0, 0.08);
         if clamped_dt <= 0.0 {
@@ -198,7 +198,7 @@ impl IslandAnimator {
 
         let top = target_top_for_mode(mode);
         if was_hidden && mode != IslandMode::Hidden {
-            // Đánh thức từ trạng thái ẩn: đặt kích thước khởi điểm mảnh sát mép trên để bung ra mượt.
+            // Waking from Hidden: seed a thin top-edge start rect for a smooth drop-in.
             self.top.snap(0.0);
             self.width.snap(116.0);
             self.height.snap(6.0);
@@ -232,7 +232,7 @@ impl IslandAnimator {
         };
         self.last_step = Some(now);
 
-        // `top` tắt dần tới hạn (không vọt âm đập cạnh trên), kích thước nảy tinh tế dứt khoát.
+        // `top` is critically damped (no negative overshoot past top edge); width/height have subtle crisp bounce.
         let moving_t = self.top.step(dt, 380.0, 39.0);
         let moving_w = self.width.step(dt, 380.0, 34.0);
         let moving_h = self.height.step(dt, 360.0, 33.0);
@@ -290,7 +290,7 @@ pub fn compute_window_origin_px(
     (x, y)
 }
 
-/// Tính vùng cắt Win32 (`SetWindowRgn`) theo pixel, nới dư 2 px để giữ nguyên khử răng cưa Direct2D.
+/// Computes the Win32 `SetWindowRgn` pixel rect with 2 px padding to preserve Direct2D antialiasing.
 pub fn compute_pill_region_px(pill: PillRectDip, dpi_scale: f32) -> (PixelRect, i32) {
     const AA_PAD_PX: i32 = 2;
     let left = (pill.left * dpi_scale).floor() as i32 - AA_PAD_PX;

@@ -1,5 +1,5 @@
-/// Bộ hàm phân tích JSON tối giản không phụ thuộc thư viện ngoài (dùng cho Updater và Anti hook/progress)
-/// kèm hàm băm SHA-256 thuần Rust.
+/// Minimal zero-dependency JSON parser (used by Updater and Anti hooks/progress)
+/// together with a pure-Rust SHA-256 implementation.
 pub fn extract_json_string_field_top_level(obj: &str, target_key: &str) -> Option<String> {
     let bytes = obj.as_bytes();
     let mut i = 0_usize;

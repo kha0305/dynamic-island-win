@@ -27,7 +27,7 @@ impl IslandRenderer {
             });
         }
 
-        // Dải nhấn dọc nhỏ bên trái theo màu skin của ứng dụng gửi thông báo.
+        // Vertical accent bar on the left tinted with the notifying app's skin color.
         let accent_bar = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: p.left + 8.0,
@@ -44,7 +44,7 @@ impl IslandRenderer {
             skin_brush.SetOpacity(1.0);
         }
 
-        // Icon ứng dụng bo góc 24x24 bên trái hàng tiêu đề.
+        // Rounded 24x24 app icon on the left side of the title row.
         let icon_rect = D2D_RECT_F {
             left: p.left + 18.0,
             top: p.top + 11.0,

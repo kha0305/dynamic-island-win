@@ -23,7 +23,7 @@ struct TickerState {
     mode: TickerMode,
 }
 
-/// Luồng đồng bộ khung hình theo DWM Compositor (`DwmFlush`) khi chuyển động/kéo và nhịp thấp 50ms cho sóng nhạc, ngủ 0% CPU khi đứng yên.
+/// Frame pacer synced to DWM Compositor (`DwmFlush`) during motion/drag, 50ms low rate for visualizer, and 0% CPU when idle.
 pub struct VSyncTicker {
     shared: Arc<(Mutex<TickerState>, Condvar)>,
     tick_pending: Arc<AtomicBool>,
@@ -65,7 +65,7 @@ impl VSyncTicker {
             && guard.mode != mode
         {
             if mode == TickerMode::VSync {
-                // Đảm bảo chuyển sang VSync mượt mà không bị nuốt nhịp bởi tick cũ từ VisualizerSlow.
+                // Ensure smooth switch to VSync without a stale VisualizerSlow tick swallowing the wakeup.
                 self.tick_pending.store(false, Ordering::Release);
             }
             guard.mode = mode;
@@ -151,7 +151,7 @@ fn vsync_loop(
                         continue;
                     }
                     if next_guard.mode == TickerMode::VSync {
-                        // Vừa chuyển sang animation khi đang ngủ VisualizerSlow: chạy luôn nhịp VSync không trễ.
+                        // Switched to animation while sleeping in VisualizerSlow: run the VSync beat immediately.
                         drop(next_guard);
                         post_tick(hwnd_raw, &tick_pending);
                         continue;

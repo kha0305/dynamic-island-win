@@ -1011,22 +1011,22 @@ mod tests {
                 last_played_seq: 18,
             },
         ];
-        // AutoFollow chọn session đang phát mới nhất (id=3).
+        // AutoFollow picks the newest actively playing session (id=3).
         assert_eq!(
             choose_active_session_id(&list, MediaSwitchMode::AutoFollow, Some(1), Some(2)),
             Some(3)
         );
-        // Manual giữ nguyên session đã ghim (id=1) dù id=2,3 đang phát.
+        // Manual keeps the pinned session (id=1) even while id=2 and id=3 are playing.
         assert_eq!(
             choose_active_session_id(&list, MediaSwitchMode::Manual, Some(1), Some(3)),
             Some(1)
         );
-        // Nếu session đang ghim bị đóng, Manual tự rơi về session đang phát mới nhất.
+        // If the pinned session closes, Manual falls back to the newest playing session.
         assert_eq!(
             choose_active_session_id(&list, MediaSwitchMode::Manual, Some(99), Some(2)),
             Some(3)
         );
-        // Khi chỉ có 1 session, luôn giữ session đó như v0.3.5.
+        // With only a single session present, always keep it as in v0.3.5.
         assert_eq!(
             choose_active_session_id(&list[..1], MediaSwitchMode::AutoFollow, None, None),
             Some(1)
