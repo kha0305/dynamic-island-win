@@ -1,10 +1,27 @@
-# Win Dynamic Island
+<p align="center">
+  <img src="assets/banner.svg" alt="Win Dynamic Island Banner" width="100%" />
+</p>
 
-**English** | [Tiếng Việt](README.vi.md)
+<p align="center">
+  <strong>English</strong> | <a href="README.vi.md">Tiếng Việt</a>
+</p>
 
-A lightweight, native **Dynamic Island** for Windows 11 written purely in **Rust** (`Win32`, `Direct2D`, `DirectWrite`, `WinRT Composition`) — no Electron, no WebView2, no external runtime dependencies.
+<p align="center">
+  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?style=flat-square&color=38BDF8" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=flat-square" alt="Pure Rust" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT License" /></a>
+  <a href="#code-signing-policy"><img src="https://img.shields.io/badge/Code%20Signing-SignPath%20Foundation-6366F1?style=flat-square" alt="SignPath Foundation" /></a>
+</p>
 
-[Features](#features) | [Download & Install](#download--install) | [Build from Source](#build-from-source) | [Code Signing Policy](#code-signing-policy) | [Privacy Policy](#privacy-policy) | [Security](SECURITY.md)
+<p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#download--install">Download &amp; Install</a> ·
+  <a href="#build-from-source">Build from Source</a> ·
+  <a href="#code-signing-policy">Code Signing Policy</a> ·
+  <a href="#privacy-policy">Privacy Policy</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
 
 ---
 

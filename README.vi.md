@@ -1,10 +1,27 @@
-# Win Dynamic Island
+<p align="center">
+  <img src="assets/banner.svg" alt="Win Dynamic Island Banner" width="100%" />
+</p>
 
-[English](README.md) | **Tiếng Việt**
+<p align="center">
+  <a href="README.md">English</a> | <strong>Tiếng Việt</strong>
+</p>
 
-Thanh viên thuốc thông minh (**Dynamic Island**) gọn nhẹ cho Windows 11 viết thuần bằng **Rust** (`Win32`, `Direct2D`, `DirectWrite`, `WinRT Composition`) — không dùng Electron, không WebView2, không cần cài thư viện runtime ngoài.
+<p align="center">
+  <a href="https://github.com/kha0305/dynamic-island-win/releases/latest"><img src="https://img.shields.io/github/v/release/kha0305/dynamic-island-win?style=flat-square&color=38BDF8" alt="Phiên bản mới nhất" /></a>
+  <img src="https://img.shields.io/badge/Windows%2011-x64-0078D4?style=flat-square" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?style=flat-square" alt="Thuần Rust" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="Giấy phép MIT" /></a>
+  <a href="#chính-sách-ký-mã-nguồn"><img src="https://img.shields.io/badge/Code%20Signing-SignPath%20Foundation-6366F1?style=flat-square" alt="SignPath Foundation" /></a>
+</p>
 
-[Tính năng](#tính-năng) | [Tải về và Cài đặt](#tải-về-và-cài-đặt) | [Tự biên dịch](#tự-biên-dịch-từ-mã-nguồn) | [Chính sách ký mã nguồn](#chính-sách-ký-mã-nguồn) | [Quyền riêng tư](#quyền-riêng-tư) | [Bảo mật](SECURITY.md)
+<p align="center">
+  <a href="#tính-năng">Tính năng</a> ·
+  <a href="#tải-về-và-cài-đặt">Tải về và Cài đặt</a> ·
+  <a href="#tự-biên-dịch-từ-mã-nguồn">Tự biên dịch</a> ·
+  <a href="#chính-sách-ký-mã-nguồn">Chính sách ký mã nguồn</a> ·
+  <a href="#quyền-riêng-tư">Quyền riêng tư</a> ·
+  <a href="SECURITY.md">Bảo mật</a>
+</p>
 
 ---
 
